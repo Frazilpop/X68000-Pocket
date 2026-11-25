@@ -92,8 +92,18 @@ static FILE *io_log_f;             // --io-log: every access to the MFP and the 
                                    // pad lines (sim_port's t_pad) as "<frame> pad <hex>"; and the drives' lines
                                    // (sim_port's t_fd) each time they change, as "<frame> fd <hex> <seconds>"
 static void io_log(uint32_t a);
+// The CPU's bus cycles by how long AS was out (clocks of 40 MHz), main RAM (below C00000) and the rest:
+// what the CPU's read cache (CPU_CACHE_BLOCKS) saves it
+static uint64_t as_from;
+static long cyc_n[2][2]; static uint64_t cyc_clk[2][2]; static long cyc_hist[2][2][8];
 static void bus_end() {
     bus_total++;
+    if (!tr_dma) {
+        int ram = (tr_addr & 0xfffffe) < 0xc00000 ? 0 : 1, w = tr_rw ? 0 : 1;
+        uint64_t n = c40 - as_from;
+        cyc_n[ram][w]++; cyc_clk[ram][w] += n;
+        cyc_hist[ram][w][n < 8 ? 0 : n < 12 ? 1 : n < 16 ? 2 : n < 24 ? 3 : n < 32 ? 4 : n < 64 ? 5 : n < 128 ? 6 : 7]++;
+    }
     if (tr_rw == 0) bus_writes++;
     uint32_t a = tr_addr & 0xfffffe;
     last_addr[last_i++ & 7] = a;
@@ -131,6 +141,7 @@ static inline void bus_tick() {
         tr_dma = dma;
         tr_data = (tr_rw || dma) ? t->t_dbus : t->t_cpu_o;
     }
+    if (as && !as_q) as_from = c40;
     if (as_q && !as && (tr_dma || tr_fc != 7) && tr_mask) { bus_end(); tr_mask = 0; }
     as_q = as;
 }
@@ -906,6 +917,12 @@ int main(int argc, char **argv) {
              );
     fputs(sum, stdout);
     if (j) { fputs(sum, j); fclose(j); }
+    for (int r = 0; r < 2; r++) for (int w = 0; w < 2; w++) {
+        printf("CPU %s %s: %ld cycles, %.2f clocks each (<8 %ld, <12 %ld, <16 %ld, <24 %ld, <32 %ld, <64 %ld, <128 %ld, more %ld)\n",
+               r ? "elsewhere" : "main RAM", w ? "writes" : "reads", cyc_n[r][w], cyc_n[r][w] ? (double)cyc_clk[r][w] / cyc_n[r][w] : 0.0,
+               cyc_hist[r][w][0], cyc_hist[r][w][1], cyc_hist[r][w][2], cyc_hist[r][w][3], cyc_hist[r][w][4], cyc_hist[r][w][5],
+               cyc_hist[r][w][6], cyc_hist[r][w][7]);
+    }
     printf("regions (1 MB each, accesses):");
     for (auto &kv : region_reads) printf(" %03x:%ld", kv.first << 20 >> 20, kv.second);
     printf("\nmodes:"); for (auto &kv : modes_seen) printf(" [%s from frame %d]", kv.first.c_str(), kv.second);

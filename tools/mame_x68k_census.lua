@@ -30,6 +30,7 @@
 --                  puts it in at once)
 --   SWAP_PULSE_ON  the same for AUTO_SWAP_ON, where the core mounts at once: 0.4 s, 22 frames. For the core's
 --                  timing: AUTO_SWAP=60 AUTO_SWAP_ON=277 AUTO_SWAP_EJ=6 SWAP_PULSE=45 SWAP_PULSE_ON=22
+--   DMAC_LOG       1: what the program writes to the DMAC, as Q lines
 --   DUMP_AT        frames, comma-separated, or "every:N": at each, what a save state would hold, as B lines
 --                  (and MAME's picture d<frame>.png in SNAP_DIR), for tools/pocket/state_blocks.py
 --
@@ -55,6 +56,9 @@
 --   G frame code:n ...       with SPR_LOG: the sprites shown at the frame's end (priority not 0), n of each
 --                            pattern code (EB0004 + 8k, bits 0-7)
 --   P pc                     with PAD_LOG: a program address reading a joystick port, the first time seen
+--   Q frame off value        with DMAC_LOG: a byte written to the DMAC at E840<off>: every one to channels 1 and 2
+--                            (off 40-BF), and to channels 0 and 3 each new value of a mode register (DCR, OCR, SCR, CCR,
+--                            CPR, GCR)
 --   B frame region n t...    with DUMP_AT: region (ram, gvram, tvram, eb) in n blocks of 1 KB, a token a block:
 --                            0 all zero, x mixed, or the one long (8 hex digits) it repeats. ram, gvram and
 --                            tvram are MAME's own storage (host order; GVRAM as the 65,536-colour mode shows
@@ -144,6 +148,32 @@ _G.tap_fdc = space:install_write_tap(0xe94002, 0xe94003, "census_fdc", function(
     fdc_cmd = {}
   end
 end)
+
+-- The DMAC (HD63450, E84000-E840FF, 0x40 a channel): with DMAC_LOG=1, every write to channels 1 and 2
+-- (SASI and memory to memory), and each new value written to the others' mode registers (DCR, OCR, SCR,
+-- CCR, CPR, GCR), as Q lines: what a rewrite of the DMAC has to carry.
+if os.getenv("DMAC_LOG") == "1" then
+  local seen = {}
+  local MODE = { [0x04]=true, [0x05]=true, [0x06]=true, [0x07]=true, [0x2d]=true, [0x3f]=true }
+  _G.tap_dmac = space:install_write_tap(0xe84000, 0xe840ff, "census_dmac", function(a, d, m)
+    local off = (a & 0xff)
+    local ch = off >> 6
+    for b = 0, 1 do
+      local mb = b == 0 and 0xff00 or 0x00ff
+      if m & mb ~= 0 then
+        local o = (off & 0xfe) + b
+        local v = (b == 0) and (d >> 8) & 0xff or d & 0xff
+        local r = o & 0x3f
+        if ch == 1 or ch == 2 then
+          fh:write(fmt("Q %d %02x %02x\n", frame, o, v))
+        elseif MODE[r] and not seen[o * 256 + v] then
+          seen[o * 256 + v] = true
+          fh:write(fmt("Q %d %02x %02x\n", frame, o, v))
+        end
+      end
+    end
+  end)
+end
 
 -- The joystick ports: reads of PPI ports A and B, and port C's top four bits, set by a byte to E9A005 or
 -- a bit at a time through the control word at E9A007.

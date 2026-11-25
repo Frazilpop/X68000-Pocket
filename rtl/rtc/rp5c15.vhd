@@ -89,6 +89,8 @@ signal	Hz16	:std_logic;
 
 constant div32	:integer :=clkfreq/32;
 constant div16	:integer	:=clkfreq/16;
+constant modtop	:integer	:=(clkfreq-1) mod div16;
+signal	modx	:integer range 0 to div16-1 := 0;
 
 component rtcbody
 generic(
@@ -199,14 +201,30 @@ begin
 	
 	clkout <= '0';
 
+	-- subHz mod div16, kept by a counter rather than a divider: rtcbody's count steps down by one or
+	-- goes back to clkfreq-1 (at 0, or SECZERO), so its remainder steps down with it, round div16
+	process(clk)begin
+		if rising_edge(clk) then
+			if(rstn='0')then
+				modx<=modtop;
+			elsif(ce = '1')then
+				if(SECZWR='1' or subHz=0)then
+					modx<=modtop;
+				elsif(modx=0)then
+					modx<=div16-1;
+				else
+					modx<=modx-1;
+				end if;
+			end if;
+		end if;
+	end process;
+
 	process(clk,rstn)
-	variable modx	:integer range 0 to (div16-1);
 	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				Hz16<='0';
 			elsif(ce = '1')then
-				modx:=subHz mod div16;
 				if(modx>div32)then
 					Hz16<='1';
 				else
