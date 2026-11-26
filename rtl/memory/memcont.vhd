@@ -127,6 +127,10 @@ port(
 	fec_busy	:out std_logic;
 
 	initdone	:out std_logic;
+	mclr_req	:in std_logic	:='0';
+	mclr_busy	:out std_logic;
+	ss_settle	:in std_logic	:='0';
+	ss_settled	:out std_logic;
 
 	sclk	:in std_logic;
 	sys_ce  :in std_logic := '1';
@@ -331,6 +335,10 @@ port(
 	ramabort		:out std_logic;
 
 	ini_end	:out std_logic;
+	mclr_req	:in std_logic	:='0';
+	mclr_busy	:out std_logic;
+	ss_settle	:in std_logic	:='0';
+	ss_settled	:out std_logic;
 	sclk	:in std_logic;
 	sys_ce  :in std_logic := '1';
 	vclk	:in std_logic;
@@ -506,6 +514,10 @@ begin
 		ramwe		=>ramwe,
 
 		ini_end	=>cache_inidone,
+		mclr_req	=>mclr_req,
+		mclr_busy	=>mclr_busy,
+		ss_settle	=>ss_settle,
+		ss_settled	=>ss_settled,
 		sclk	=>sclk,
 		sys_ce  =>sys_ce,
 		vclk	=>vclk,

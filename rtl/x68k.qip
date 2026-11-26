@@ -45,4 +45,5 @@ set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) p
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) pocket_mem/pocket_vram_cache.sv ]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) pocket_mem/gvram_psram.sv ]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) pocket_mem/tvram_psram.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) state/x68k_state.sv ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) pocket_mem/sramram_dc.vhd ]

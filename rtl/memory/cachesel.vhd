@@ -16,6 +16,7 @@ port(
 	
 	clk    :in std_logic;
 	ce     :in std_logic := '1';
+	sreset :in std_logic := '0';	-- the order back to its reset's, as a save state's settle asks
 	rstn   :in std_logic
 );
 end cachesel;
@@ -28,7 +29,7 @@ begin
 	variable tmp	:integer range 0 to blocks-1;
 	begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or sreset='1')then
 				for i in 0 to blocks-1 loop
 					prio(i)<=blocks-i-1;
 				end loop;

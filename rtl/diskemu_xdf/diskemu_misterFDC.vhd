@@ -67,6 +67,7 @@ port(
 	fdc_txwait	:in std_logic;
 	fdc_ismode	:in std_logic	:='1';
 	fdc_sys_ce	:in std_logic	:='1';
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 
 	fdc_rxN		:in std_logic_Vector(7 downto 0);
 	fdc_sync	:in std_logic_vector(1 downto 0)	:=(others=>'0');	-- write the buffer out, if it holds that drive's write
@@ -344,6 +345,7 @@ port(
 	hmssft	:in std_logic;
 	bitsft	:in std_logic;
 	sys_ce	:in std_logic	:='1';
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	clk		:in std_logic;
 	rstn	:in std_logic
 );
@@ -510,6 +512,7 @@ begin
 		hmssft	=>fdc_hmssft,
 		bitsft	=>fdc_bitsft,
 		sys_ce	=>fdc_sys_ce,
+		ss_frz	=>ss_frz,
 		clk		=>sclk,
 		rstn	=>prstn
 	);
@@ -632,6 +635,7 @@ begin
 			dim_rxN_1<=x"03";
 			fdc_wrote<='0';
 		elsif(sclk' event and sclk='1')then
+			if(ss_frz='0')then	-- the freeze
 			fdcbufwr<='0';
 			fdcdone<='0';
 			if(cache_clr='1')then
@@ -914,6 +918,7 @@ begin
 				end case;
 			end if;
 			fdc_wrote<=wrote;
+			end if;
 		end if;
 	end process;
 	fdc_dirty<=fdc_wrote;
@@ -972,6 +977,7 @@ begin
 			sasidone<='0';
 			swait:=0;
 		elsif(sclk' event and sclk='1')then
+			if(ss_frz='0')then	-- the freeze
 			sasibufwr<='0';
 			sasidone<='0';
 			if(swait>0)then
@@ -1079,6 +1085,7 @@ begin
 					sasibufstate<=ss_idle;
 				end case;
 			end if;
+			end if;
 		end if;
 	end process;
 	
@@ -1181,6 +1188,7 @@ begin
 			sasien<='0';
 			fdc_readonly<=(others=>'0');
 		elsif(sclk' event and sclk='1')then
+			if(ss_frz='0')then	-- the freeze
 			fdc_rdreq2<=(others=>'0');
 			fdc_wrreq2<=(others=>'0');
 			fdc_syreq2<=(others=>'0');
@@ -1454,6 +1462,7 @@ begin
 			when others =>
 				emustate<=es_IDLE;
 			end case;
+			end if;
 		end if;
 	end process;
 	

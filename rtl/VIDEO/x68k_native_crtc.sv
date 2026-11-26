@@ -1,6 +1,7 @@
 module x68k_native_crtc
 (
 	input               gclk,
+	input               freeze,     // a save state's: the dot clock held, so the raster stands where it is
     input               config_clk, pclk, scan_ready,
     input [3:0]         active_mode,
     output              scan_LRAMSEL,
@@ -114,10 +115,10 @@ module x68k_native_crtc
         default:             dot_step = 20'd455674; // 69.55199 / 2
     endcase
     reg [20:0] dot_acc;
-    assign pix_ce = scan_reset_n && dot_acc[20];
+    assign pix_ce = scan_reset_n && dot_acc[20] && !freeze;
     always @(posedge pclk or negedge scan_reset_n)
         if (!scan_reset_n) dot_acc <= 0;
-        else dot_acc <= {1'b0, dot_acc[19:0]} + {1'b0, dot_step};
+        else if (!freeze) dot_acc <= {1'b0, dot_acc[19:0]} + {1'b0, dot_step};
 
     wire line_event, frame_event;
     wire timing_f1;

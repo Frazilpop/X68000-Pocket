@@ -58,6 +58,7 @@ port(
 	hmssft	:in std_logic;
 	bitsft	:in std_logic;
 	sys_ce	:in std_logic	:='1';
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	clk		:in std_logic;
 	rstn	:in std_logic
 );
@@ -279,6 +280,7 @@ port(
 	busy	:out std_logic;
 	uselout	:out std_logic_vector(1 downto 0);
 	
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	clk		:in std_logic;
 	rstn	:in	std_logic
 );
@@ -306,6 +308,7 @@ port(
 	seekerr		:out std_logic;
 	
 	sft			:in std_logic;
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	clk			:in std_logic;
 	rstn		:in std_logic
 );
@@ -389,6 +392,7 @@ begin
 			wr_high_clks:=0;
 			wr_data_l:=(others=>'0');
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			CPUWR_DAT<='0';
 			CPURD_DAT<='0';
 			DMARDx<='0';
@@ -426,6 +430,7 @@ begin
 			elsif(sys_ce='1' and (IORD_DAT='1' or IOWR_DAT='1'))then
 				DRQ<='0';
 			end if;
+			end if;
 		end if;
 	end process;
 	
@@ -457,6 +462,7 @@ begin
 			SISclr	<='0';
 			cmdwd	<=0;
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			EXEC<='0';
 			DxBclr	<='0';
 			SISclr	<='0';
@@ -923,6 +929,7 @@ begin
 				RD_CMD<='1';
 				sDIOc<='0';
 			end if;
+			end if;
 		end if;
 	end process;
 	
@@ -963,10 +970,12 @@ begin
 		if(rstn='0')then
 			TCenb<='0';
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			if(TC='1')then
 				TCenb<='1';
 			elsif(TCclr='1')then
 				TCenb<='0';
+			end if;
 			end if;
 		end if;
 	end process;
@@ -976,6 +985,7 @@ begin
 		if(rstn='0')then
 			INTn<='1';
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			if(INTs='1')then
 				INTn<='0';
 				SISen<='1';
@@ -989,6 +999,7 @@ begin
 			end if;
 			if(SISclr='1')then
 				SISen<='0';
+			end if;
 			end if;
 		end if;
 	end process;
@@ -1044,6 +1055,7 @@ begin
 			ridcnt<=(others=>'0');
 			diag_nomatch<='0';
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			end_EXEC<='0';
 			seek_bgn<='0';
 			seek_init<='0';
@@ -2060,6 +2072,7 @@ begin
 					end_EXEC<='1';
 				end case;
 			end if;
+			end if;
 		end if;
 	end process;
 	
@@ -2095,6 +2108,7 @@ begin
 		seek_pend	=>seekpend,
 		busy	=>seekbusy,
 		uselout	=>seekusel,
+		ss_frz	=>ss_frz,
 		clk		=>clk,
 		rstn	=>rstn
 	);
@@ -2118,6 +2132,7 @@ begin
 			init		=>seek_initv(i),
 			seekerr		=>seek_errv(i),
 			sft			=>seek_sftx(i),
+		ss_frz	=>ss_frz,
 			clk			=>clk,
 			rstn		=>rstn
 		);
@@ -2131,6 +2146,7 @@ begin
 		if(rstn='0')then
 			sDxB<=(others=>'0');
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			for i in 0 to 3 loop
 				if(seek_busyv(i)='1')then
 					sDxB(i)<='1';
@@ -2141,6 +2157,7 @@ begin
 			end loop;
 			if(DxBclr='1')then
 				sDxB<=(others=>'0');
+			end if;
 			end if;
 		end if;
 	end process;

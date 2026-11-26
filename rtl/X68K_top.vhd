@@ -203,6 +203,30 @@ port(
 	disk_mode_i   :in std_logic := '0';
 
 	sxsi_inject :in std_logic := '0';
+
+	-- save states (rtl/state/x68k_state.sv): the 68000's own bus, and the engine owning it. While
+	-- ss_own is high the machine sees the CPU idle and the CPU takes DTACK, VPA and its data from the
+	-- engine; ss_ipl7 asks the CPU for a level 7 interrupt, ss_cpu_rst resets the CPU alone.
+	ss_cpu_as   :out std_logic;
+	ss_cpu_rw   :out std_logic;
+	ss_cpu_uds  :out std_logic;
+	ss_cpu_lds  :out std_logic;
+	ss_cpu_fc   :out std_logic_vector(2 downto 0);
+	ss_cpu_addr :out std_logic_vector(23 downto 1);
+	ss_cpu_dout :out std_logic_vector(15 downto 0);
+	ss_cpu_en2  :out std_logic;		-- the CPU's PHI2 enable, as it counts its E clock
+	ss_cpu_pwrup:out std_logic;		-- its power-up reset, which sets the E clock back
+	ss_dma_bus  :out std_logic;		-- the DMAC has the bus
+	ss_own      :in std_logic := '0';
+	ss_dtack_n  :in std_logic := '1';
+	ss_vpa_n    :in std_logic := '1';
+	ss_din      :in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_ipl7     :in std_logic := '0';
+	ss_cpu_rst  :in std_logic := '0';
+	ss_freeze   :in std_logic := '0';	-- the CRTC's raster held (the rest freezes by the enables)
+	ss_settle   :in std_logic := '0';	-- memcont: write buffer out, read caches empty, the SDRAM held idle
+	ss_settled  :out std_logic;
+
 	vis_mem     :in std_logic_vector(3 downto 0) := "0000"
 );
 end X68K_top;
@@ -254,6 +278,9 @@ signal	mpu_rwn			:std_logic;
 signal   mpu_fc    :std_logic_vector(2 downto 0);
 signal   i_rwn     :std_logic;
 signal   i_ASn     :std_logic;
+signal   c_ASn, c_udsn, c_ldsn :std_logic;		-- the CPU's own, before the engine's mask
+signal   cpu_dtack_n, cpu_vpa_n :std_logic;
+signal   cpu_din   :std_logic_vector(15 downto 0);
 
 -- for memorymap
 signal	m_addr	:std_logic_vector(31 downto 0);
@@ -533,6 +560,8 @@ signal	sh_ram_q_a			:std_logic_vector(15 downto 0);
 signal	sh_ram_q_b			:std_logic_vector(7 downto 0);
 
 signal	inj_busy		:std_logic := '0';
+signal	mclr_req		:std_logic;
+signal	mclr_busy		:std_logic;
 signal	inj_state		:std_logic := '0';
 signal	inj_cnt			:std_logic_vector(11 downto 0) := (others=>'0');
 signal	inj_wren		:std_logic := '0';
@@ -1088,6 +1117,10 @@ port(
 	fec_busy	:out std_logic;
 
 	initdone	:out std_logic;
+	mclr_req	:in std_logic	:='0';
+	mclr_busy	:out std_logic;
+	ss_settle	:in std_logic	:='0';
+	ss_settled	:out std_logic;
 	
 	sclk	:in std_logic;
 	sys_ce  :in std_logic := '1';
@@ -1385,6 +1418,7 @@ end component;
 component x68k_native_crtc
 port(
     config_clk, pclk, scan_ready :in std_logic;
+    freeze      :in std_logic := '0';
     active_mode :in std_logic_vector(3 downto 0);
     scan_LRAMSEL, render_hblank, render_vblank, render_reset_n, scan_reset_n :out std_logic;
 	LRAMSEL		:out std_logic;
@@ -1835,6 +1869,7 @@ port(
 	fdc_txwait	:in std_logic;
 	fdc_ismode	:in std_logic	:='1';
 	fdc_sys_ce	:in std_logic	:='1';
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	fdc_rxN		:in std_logic_Vector(7 downto 0);
 	fdc_sync	:in std_logic_vector(1 downto 0)	:=(others=>'0');
 	fdc_dirty	:out std_logic;
@@ -2824,8 +2859,10 @@ begin
 
 --	fdcclk<=pClk50M;
 	dem_rstn<=plllock and pwr_rstn;
-	cpu_rstn<=plllock and rstn and pwr_rstn and ldr_done and dem_initdone and (not inj_busy);
-	srstn<=cpu_rstn and mpu_reset_n;
+	-- main RAM filled with zeros while the machine is in reset, the 68000 held until the fill ends
+	mclr_req<=not (plllock and rstn and pwr_rstn);
+	cpu_rstn<=plllock and rstn and pwr_rstn and ldr_done and dem_initdone and (not inj_busy) and (not mclr_busy);
+	srstn<=cpu_rstn and (mpu_reset_n or ss_own);
 	vid_rstn<=plllock and pwr_rstn and ram_inidone;
 
 	pwr	:pwrcont  port map(
@@ -2849,37 +2886,55 @@ begin
 	MPU : fx68k port map(
 		clk      => sysclk,
 		HALTn    => '1',
-		extReset => not cpu_rstn,
+		extReset => (not cpu_rstn) or ss_cpu_rst,
 		pwrUp    => not cpu_rstn,
 		enPhi1   => not dma_bconte and mpu_cep,
 		enPhi2   => not dma_bconte and mpu_cen,
 		eRWn     => i_rwn,
-		ASn      => i_ASn,
-		LDSn     => mpu_ldsn,
-		UDSn     => mpu_udsn,
+		ASn      => c_ASn,
+		LDSn     => c_ldsn,
+		UDSn     => c_udsn,
 		FC0      => mpu_fc(0),
 		FC1      => mpu_fc(1),
 		FC2      => mpu_fc(2),
-		DTACKn   => mpu_dtack,
-		VPAn     => not (mpu_fc(0) and mpu_fc(1) and mpu_fc(2)),
-		BERRn    => mpu_berr_n,
+		DTACKn   => cpu_dtack_n,
+		VPAn     => cpu_vpa_n,
+		BERRn    => mpu_berr_n or ss_own,
 		BRn      => '1',
 		BGACKn   => '1',
-		IPL0n    => mpu_ipl(0),
-		IPL1n    => mpu_ipl(1),
-		IPL2n    => mpu_ipl(2),
-		iEdb     => dbus,
+		IPL0n    => mpu_ipl(0) and not ss_ipl7,
+		IPL1n    => mpu_ipl(1) and not ss_ipl7,
+		IPL2n    => mpu_ipl(2) and not ss_ipl7,
+		iEdb     => cpu_din,
 		oEdb     => mpu_od,
 		oRESETn  => mpu_reset_n,
 		eab      => mpu_addr(23 downto 1)
 	);
 	
+	-- the engine's: the machine sees none of the CPU's cycles while it owns the bus
+	cpu_dtack_n <= ss_dtack_n when ss_own='1' else mpu_dtack;
+	cpu_vpa_n   <= ss_vpa_n when ss_own='1' else not (mpu_fc(0) and mpu_fc(1) and mpu_fc(2));
+	cpu_din     <= ss_din when ss_own='1' else dbus;
+	i_ASn    <= c_ASn or ss_own;
+	mpu_udsn <= c_udsn or ss_own;
+	mpu_ldsn <= c_ldsn or ss_own;
+	ss_cpu_as   <= not c_ASn;
+	ss_cpu_rw   <= i_rwn;
+	ss_cpu_uds  <= not c_udsn;
+	ss_cpu_lds  <= not c_ldsn;
+	ss_cpu_fc   <= mpu_fc;
+	ss_cpu_addr <= mpu_addr(23 downto 1);
+	ss_cpu_dout <= mpu_od;
+	ss_cpu_en2  <= (not dma_bconte) and mpu_cen;
+	ss_cpu_pwrup<= not cpu_rstn;
+	ss_dma_bus  <= dma_bconte;
+
 	mpu_addr(0) <= not mpu_ldsn and mpu_udsn;
 
 	-- simulate write access of TG68 (Write, byte select, and address select activated at the same time)
 	mpu_rwn <= i_ASn or i_rwn or (mpu_ldsn and mpu_udsn);
 	mpu_as  <= i_ASn when i_rwn = '1' else mpu_rwn;
-	mpu_oe  <= not i_rwn;
+	mpu_oe  <= (not i_rwn) and (not ss_own);
 
 	-- CPU_W : cpu_wrapper
 	-- port map(
@@ -3286,6 +3341,10 @@ begin
 		fec_busy	=>dem_fecrambusy,
 
 		initdone	=>ram_inidone,
+		mclr_req	=>mclr_req,
+		mclr_busy	=>mclr_busy,
+		ss_settle	=>ss_settle,
+		ss_settled	=>ss_settled,
 		sclk		=>sysclk,
 		vclk		=>vidclk,
 		fclk		=>fdcclk,
@@ -3499,7 +3558,7 @@ begin
 
 	CRTC	:x68k_native_crtc
 	port map(
-        config_clk =>sysclk, pclk =>scanclk, scan_ready =>scan_ready,
+        config_clk =>sysclk, pclk =>scanclk, scan_ready =>scan_ready, freeze =>ss_freeze,
         active_mode =>scan_mode, scan_LRAMSEL =>scan_lsel,
         render_hblank =>render_hb, render_vblank =>render_vb,
         render_reset_n =>render_rstn, scan_reset_n =>scan_rstn,
@@ -5068,6 +5127,7 @@ begin
 		fdc_txwait	=>pfdwait(1),
 		fdc_ismode	=>'0',
 		fdc_sys_ce	=>sys_ce,
+		ss_frz		=>ss_freeze,
 
 		fdc_rxN		=>x"03",
 		fdc_sync	=>pFDSYNC,

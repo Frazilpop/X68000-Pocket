@@ -46,6 +46,9 @@ module sim_port (
   // the most clocks of 40 MHz a raster line (hcomp to hcomp) spent filling or clearing, that line's
   // length, and the CPU's longest wait
   input  wire        t_clr,
+  // the save-state engine, held from main.cpp (--state-fork)
+  input  wire        t_ss_save, t_ss_load, t_ss_go,
+  output wire [1:0]  t_ss_status,
   output reg  [15:0] gv_busy_peak,
   output reg  [15:0] gv_busy_line,
   output reg  [7:0]  gv_wait_peak
@@ -100,7 +103,8 @@ module sim_port (
     .bridge_wr(bridge_wr), .bridge_wr_data(bridge_wr_data),
     .cont1_key(cont1_key), .cont2_key(cont2_key), .cont3_key(32'd0), .cont4_key(32'd0),
     .cont1_joy(32'd0), .cont2_joy(32'd0), .cont3_joy(32'd0), .cont4_joy(32'd0),
-    .cont1_trig(16'd0), .cont2_trig(16'd0), .cont3_trig(16'd0), .cont4_trig(16'd0)
+    .cont1_trig(16'd0), .cont2_trig(16'd0), .cont3_trig(16'd0), .cont4_trig(16'd0),
+    .t_ss_save(t_ss_save), .t_ss_load(t_ss_load), .t_ss_go(t_ss_go), .t_ss_status(t_ss_status)
   );
 
   assign t_pad   = {u_core.kbd_ready, u_core.strobed, u_core.str_a, u_core.rapid_ok & u_core.k1[9] & ~u_core.rap1[1], u_core.joy_a};

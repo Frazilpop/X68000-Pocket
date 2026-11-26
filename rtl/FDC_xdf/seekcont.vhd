@@ -35,6 +35,7 @@ port(
 	busy	:out std_logic;
 	uselout	:out std_logic_vector(1 downto 0);
 	
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	clk		:in std_logic;
 	rstn	:in	std_logic
 );
@@ -70,6 +71,7 @@ begin
 			readyout<='0';
 			tdo<=(others=>'0');
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			iniout<=(others=>'0');
 			seekout<=(others=>'0');
 			seek_end<=(others=>'0');
@@ -140,6 +142,7 @@ begin
 					when others =>
 					end case;
 				end if;
+			end if;
 			end if;
 		end if;
 	end process;

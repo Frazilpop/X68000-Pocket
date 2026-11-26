@@ -30,8 +30,8 @@ if [ "$which" = port ]; then
   SRC=("$S/sim_port.sv" "$S/sim_stubs.sv" "$C/core_top.v" "$C/core_bridge_cmd.v" "$C/pocket_sync.sv" "$C/pocket_scanout.sv"
        "$C/pocket_diag.sv" "$C/pocket_audio_resample.sv" "$C/pocket_disk.sv" "$C/pocket_sram_slot.sv" "$C/pocket_pad.sv" "$C/pocket_kbd.sv" "$A/common.v" "$A/mf_datatable.v"
        "$U/sync_fifo.sv" "$U/sound_i2s.sv" "$M/psram_model.sv" "$PWD/rtl/pocket_mem/pocket_psram_bus.sv" "$PWD/rtl/pocket_mem/pocket_vram_cache.sv"
-       "$PWD/rtl/pocket_mem/gvram_psram.sv" "$PWD/rtl/pocket_mem/tvram_psram.sv" "${BOARD[@]}")
-  TOP=sim_port; DEF=(-DSIM_PORT)
+       "$PWD/rtl/pocket_mem/gvram_psram.sv" "$PWD/rtl/pocket_mem/tvram_psram.sv" "$PWD/rtl/state/x68k_state.sv" "${BOARD[@]}")
+  TOP=sim_port; DEF=(-DSIM_PORT -DSS_SCRAMBLE)
 else
   SRC=("$S/sim_upstream.sv" "$R/memory/tvram_ddr.sv" "${BOARD[@]}")
   TOP=sim_upstream; DEF=()

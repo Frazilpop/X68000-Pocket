@@ -73,6 +73,9 @@ static struct {
     double stop_seconds = 0;
     bool audio = false;
     uint32_t rtc_date = 0x20261105, rtc_time = 0x00120000;   // what APF tells the core, BCD
+    long sdram_fill = -1;          // --sdram-fill: main RAM starts holding this word, as the card's SDRAM holds anything
+    int state_fork = -1;           // --state-fork F: a save at frame F; once frozen the run forks, the child loads
+    int fork_delay = 1040;         // --fork-delay N: the saving run's go held N clocks of 40 MHz, so both let go on one clock
 } opt;
 
 static double sim_us() { return now_fs * 1e-9; }
@@ -96,7 +99,18 @@ static void io_log(uint32_t a);
 // what the CPU's read cache (CPU_CACHE_BLOCKS) saves it
 static uint64_t as_from;
 static long cyc_n[2][2]; static uint64_t cyc_clk[2][2]; static long cyc_hist[2][2][8];
+static long main_ram(long fill);
+static bool ram_check_due;          // a reset asked: main RAM counted at the first access after a pause of 1 ms
+static uint64_t last_bus_fs;
+static FILE *times_f;              // --state-fork: each access's end, in clocks of 40 MHz from the let-go, the first 2,000,000
+static uint64_t letgo_c40; static long times_n;
 static void bus_end() {
+    if (times_f && times_n < 2000000) { fprintf(times_f, "%llu %06x %c\n", (unsigned long long)(c40 - letgo_c40), tr_addr & 0xfffffe, tr_rw ? 'R' : 'W'); times_n++; }
+    if (bus_total == 0 || (ram_check_due && now_fs - last_bus_fs > 1000000000000ull)) {
+        printf("%s CPU bus access at %.1f us, main RAM non-zero words then: %ld\n", bus_total ? "first after the reset," : "first", now_fs * 1e-9, main_ram(-1));
+        ram_check_due = false;
+    }
+    last_bus_fs = now_fs;
     bus_total++;
     if (!tr_dma) {
         int ram = (tr_addr & 0xfffffe) < 0xc00000 ? 0 : 1, w = tr_rw ? 0 : 1;
@@ -402,7 +416,7 @@ startup:
         if (drive1_want != drive1_now) { drive1_now = drive1_want; BR_WR(0xF1000024, drive1_now); printf("APF: drive 1 = %d at frame %d\n", drive1_now, frame_no); }
         if (overlay_want != overlay_now) { overlay_now = overlay_want; BR_WR(0xF1000014, overlay_now); }
         if (keyset_want != keyset_now) { keyset_now = keyset_want; BR_WR(0xF100002C, keyset_now); printf("APF: keys on X, Y = %d at frame %d\n", keyset_now, frame_no); }
-        if (reset_want) { reset_want = 0; BR_WR(0xF100000C, 1); printf("APF: reset at frame %d\n", frame_no); }
+        if (reset_want) { reset_want = 0; BR_WR(0xF100000C, 1); ram_check_due = true; printf("APF: reset at frame %d\n", frame_no); }
         // A game loaded again from the menu, with the core kept: the menu open, APF's start again from Reset Enter, and
         // no word that the menu has closed (the worst the Pocket could do short of loading the bitstream again)
         if (reload_want) {
@@ -592,6 +606,22 @@ static void wav_header() {
     fseek(wav_f, 0, SEEK_SET); fwrite(h, 1, 44, wav_f); fseek(wav_f, 0, SEEK_END);
 }
 
+// Main RAM (000000-BFFFFF) in the SDRAM model: filled with a word before the run, or its non-zero words counted.
+static long main_ram(long fill) {
+#ifdef SIM_PORT
+    auto &m = t->rootp->sim_port__DOT__u_sdram__DOT__mem;
+#else
+    auto &m = t->rootp->sim_upstream__DOT__u_sdram__DOT__mem;
+#endif
+    long n = 0;
+    for (uint32_t w = 0; w < 0x600000; w++) {
+        uint32_t idx = (((w >> 22) & 3) << 23) | (((w >> 9) & 0x1fff) << 10) | (w & 0x1ff);
+        if (fill >= 0) m[idx] = (uint16_t)(fill ^ (w * 0x9E37));
+        else if (m[idx]) n++;
+    }
+    return n;
+}
+
 // The boot ROM as it lies in the SDRAM model, against the file: says the loader worked.
 static void check_rom() {
 #ifdef SIM_PORT
@@ -627,9 +657,82 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)");
     exit(2);
 }
+
+// ------------------------------------------------------------------------- --state-fork
+// At frame F a save is asked of the engine; once the machine is frozen and the CPU parked, the process
+// forks. The parent is the run that saved: it lets go. The child is a loaded run on the same machine:
+// the engine resets the CPU, sets its registers to rubbish (SS_SCRAMBLE) and puts the saved ones back.
+// Each writes its trace, frames and sound from the fork on (trace_after.txt, frames.txt, pcm.txt,
+// sound_writes.txt in out/ and out/fork/), so the two are compared from the same point.
+#ifdef SIM_PORT
+static int fork_phase;             // 0 waiting for F, 1 asked, 2 child: load asked, 3 the go asked, 4 done
+static bool fork_child;
+static uint64_t fork_c40;
+static void reopen(FILE *&f, const std::string &path, const char *mode) { if (f) { fclose(f); f = fopen(path.c_str(), mode); } }
+static void fork_tick() {
+    t->t_ss_save = 0; t->t_ss_load = 0; t->t_ss_go = 0;
+    int st = t->t_ss_status;
+    switch (fork_phase) {
+    case 0:
+        if (frame_no >= opt.state_fork) { t->t_ss_save = 1; fork_phase = 1; fork_c40 = c40; printf("state: save asked at frame %d, %.1f us\n", frame_no, sim_us()); }
+        break;
+    case 1:
+        if (st == 3) { printf("state: the save failed\n"); fork_phase = 4; break; }
+        if (st == 2) {
+            printf("state: frozen at %.1f us, %llu clocks after the ask\n", sim_us(), (unsigned long long)(c40 - fork_c40));
+            fflush(stdout);
+            for (FILE *f : {frames_f, trace_f, snd_log_f, fm_f, pcm_f, wav_f, io_log_f, apf_log_f}) if (f) fflush(f);
+            pid_t pid = fork();
+            if (pid < 0) { perror("fork"); exit(2); }
+            fork_child = pid == 0;
+            if (fork_child) {
+                opt.out += "/fork";
+                mkdir(opt.out.c_str(), 0755);
+                reopen(frames_f, opt.out + "/frames.txt", "w");
+                reopen(snd_log_f, opt.out + "/sound_writes.txt", "w");
+                reopen(pcm_f, opt.out + "/pcm.txt", "w");
+                reopen(fm_f, opt.out + "/fm.s16", "wb");
+                reopen(apf_log_f, opt.out + "/apf.log", "w");
+                reopen(io_log_f, opt.out + "/io.log", "w");
+                if (wav_f) { reopen(wav_f, opt.out + "/audio.wav", "wb"); wav_samples = 0; wav_header(); }
+                if (!freopen((opt.out + "/log").c_str(), "w", stdout)) exit(2);
+                setvbuf(stdout, nullptr, _IOLBF, 0);
+                printf("state: the loaded run, forked at %.1f us\n", sim_us());
+            } else {
+                // the parent's own files go on; its trace and pcm from here are written apart as well
+                reopen(pcm_f, opt.out + "/pcm_after.txt", "w");
+                reopen(snd_log_f, opt.out + "/sound_writes_after.txt", "w");
+            }
+            if (trace_f) { reopen(trace_f, opt.out + "/trace_after.txt", "w"); trace_n = 0; }
+            fork_c40 = c40;
+            // The loaded run takes longer to let go; the saving run waits 1,040 clocks (measured, 26 Nov), so both let go on
+            // the same clock: the APF side (clk_74a) then stands in the same phase to the machine in both, and a
+            // card read after the let-go lands on the same clock
+            fork_phase = fork_child ? 2 : 5;
+            if (fork_child) t->t_ss_load = 1;
+        }
+        break;
+    case 2:
+        if (c40 - fork_c40 > 4 && st == 2) { t->t_ss_go = 1; fork_phase = 3; }
+        break;
+    case 5:
+        if (c40 - fork_c40 >= (uint64_t)opt.fork_delay) { t->t_ss_go = 1; fork_phase = 3; }
+        break;
+    case 3:
+        if (st == 0 && c40 - fork_c40 > 8) {
+            printf("state: let go at %.1f us, %llu clocks after the fork\n", sim_us(), (unsigned long long)(c40 - fork_c40)); fflush(stdout);
+            fork_phase = 4;
+            letgo_c40 = c40; times_f = fopen((opt.out + "/times_after.txt").c_str(), "w");
+        }
+        if (st == 3) { printf("state: error after the go\n"); fork_phase = 4; }
+        break;
+    default: break;
+    }
+}
+#endif
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
@@ -670,6 +773,9 @@ int main(int argc, char **argv) {
         else if (a == "--audio") opt.audio = true;
         else if (a == "--rtc") { unsigned d, h; if (sscanf(next(), "%x:%x", &d, &h) != 2) usage(); opt.rtc_date = d; opt.rtc_time = h; }
         else if (a == "--stop-s") opt.stop_seconds = atof(next());
+        else if (a == "--sdram-fill") opt.sdram_fill = strtol(next(), nullptr, 16);
+        else if (a == "--state-fork") opt.state_fork = atoi(next());
+        else if (a == "--fork-delay") opt.fork_delay = atoi(next());
 #if VM_TRACE
         else if (a == "--vcd") { vcd_path = next(); vcd_from = atof(next()); vcd_to = atof(next()); Verilated::traceEverOn(true); }
 #endif
@@ -698,6 +804,7 @@ int main(int argc, char **argv) {
         if (const char *gen = getenv("X68K_SIM_GEN")) if (chdir(gen)) { perror(gen); return 2; }
     }
     t = new Top;
+    if (opt.sdram_fill >= 0) { main_ram(opt.sdram_fill); printf("main RAM filled from %04lx\n", opt.sdram_fill); }
 #ifdef SIM_PORT
     for (auto &e : opt.drive0) if (e.frame == 0) drive0_want = e.value;
     for (auto &e : opt.drive1) if (e.frame == 0) drive1_want = e.value;
@@ -705,6 +812,7 @@ int main(int argc, char **argv) {
     Co apf = apf_main();
     apf_h = apf.h; apf_wait = 1;
     t->cont1_key = 0; t->cont2_key = 0; t->t_clr = 0;
+    t->t_ss_save = 0; t->t_ss_load = 0; t->t_ss_go = 0;
     const uint64_t half80 = 6248000, half74 = 6734000;   // fs, 80.025 and 74.25 MHz
 #else
     t->plllock = 0; t->rstn = 0; t->ldr_aen = 0; t->ldr_wr = 0; t->ldr_done = 0; t->mist_ack = 0; t->mist_buffwr = 0;
@@ -781,6 +889,9 @@ int main(int argc, char **argv) {
             if (r40) {
                 c40++;
                 bus_tick();
+#ifdef SIM_PORT
+                if (opt.state_fork >= 0) fork_tick();
+#endif
                 if (io_log_f && t->t_fd != fd_q) { fd_q = t->t_fd; fprintf(io_log_f, "%d fd %03x %.6f\n", frame_no, fd_q, now_fs * 1e-15); }
 #ifdef SIM_PORT
                 if (gv_clr_pending) { t->t_clr = 0; gv_clr_pending = false; }
@@ -891,6 +1002,7 @@ int main(int argc, char **argv) {
     if (pcm_f) fclose(pcm_f);
 #endif
     if (trace_f) fclose(trace_f);
+    if (times_f) fclose(times_f);
     if (io_log_f) fclose(io_log_f);
     for (int i = 0; i < 7; i++) if (!disks[i].empty() && sectors_written) {
         char p[64]; snprintf(p, sizeof p, "/disk_%d.dim", i + 1);

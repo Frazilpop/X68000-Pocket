@@ -24,6 +24,7 @@ port(
 	seekerr		:out std_logic;
 	
 	sft			:in std_logic;
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
 	clk			:in std_logic;
 	rstn		:in std_logic
 );
@@ -81,6 +82,7 @@ begin
 				state<=ST_INIIN0;
 			end if;
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			reachtrack<='0';
 			move<='0';
 			if(init='1')then
@@ -183,6 +185,7 @@ begin
 			when others=>
 				state<=ST_IDLE;
 			end case;
+			end if;
 		end if;
 	end process;
 	
@@ -191,6 +194,7 @@ begin
 			curdir<='0';
 			movestate<=MS_IDLE;
 		elsif(clk' event and clk='1')then
+			if(ss_frz='0')then	-- the freeze
 			if(move='1')then
 				if(curdir=movedir)then
 					movestate<=MS_SEEKON;
@@ -213,6 +217,7 @@ begin
 				when others =>
 					movestate<=MS_IDLE;
 				end case;
+			end if;
 			end if;
 		end if;
 	end process;

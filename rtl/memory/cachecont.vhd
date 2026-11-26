@@ -1,5 +1,6 @@
 LIBRARY	IEEE;
 USE	IEEE.STD_LOGIC_1164.ALL;
+USE	IEEE.STD_LOGIC_ARITH.ALL;
 USE	IEEE.STD_LOGIC_UNSIGNED.ALL;
 
 entity cachecont is
@@ -128,6 +129,10 @@ port(
 	ramabort		:out std_logic;
 
 	ini_end	:out std_logic;
+	mclr_req	:in std_logic	:='0';	-- the machine in reset: main RAM is filled with zeros
+	mclr_busy	:out std_logic;			-- the fill under way: the 68000 kept in its reset
+	ss_settle	:in std_logic	:='0';	-- a save state's settle: see sset_act
+	ss_settled	:out std_logic;
 	sclk	:in std_logic;
 	sys_ce  :in std_logic := '1';
 	vclk	:in std_logic;
@@ -330,6 +335,21 @@ signal	sbrmwack	:std_logic;
 signal	refcount		:integer range 0 to refcnt-1;
 signal	vidcount		:integer range 0 to 2;
 signal	cpu_urgent_used	:std_logic;
+-- Main RAM cleared, 000000-BFFFFF, while the machine is held in reset (launch, Reset Game) and once more
+-- after it lets go, before the 68000 runs: on the card the SDRAM holds whatever it held, and the IPL
+-- doesn't clear it. A row of 256 words at a time, below everything else the RAM serves.
+constant MCLR_ROWS	:integer	:=16#6000#;			-- 12 MB in rows of 256 words
+constant MCLR_BWTOP	:std_logic_vector(awidth-brsize-1 downto 0)	:=conv_std_logic_vector(16#600000#/(2**brsize),awidth-brsize);
+signal	mclr_run	:std_logic;
+signal	mclr_ptr	:std_logic_vector(awidth-9 downto 0);
+signal	mreq_l,mreq_s,mreq_d	:std_logic;
+-- A save state's settle, the same in the run that saved and the run that loaded: the CPU's write buffer
+-- written out, the read caches and their order emptied, the buffers' blocks forgotten, and then the RAM
+-- held idle, no refresh either, until ss_settle falls; then the refresh count starts again from the top.
+-- So what the CPU finds in the caches, and when the RAM is free, is the same from the let-go in both.
+signal	sset_l,sset_s	:std_logic;
+signal	sset_act,sset_done	:std_logic;
+signal	csel_sreset	:std_logic;
 type state_t is (
 	ST_IDLE,
 	ST_BREAD,
@@ -356,6 +376,7 @@ type state_t is (
 	ST_FDEWRITE,
 	ST_FECREAD,
 	ST_FECWRITE,
+	ST_MCLR,
 	ST_REFRSH
 );
 signal	RAM_STATE	:state_t;
@@ -462,6 +483,7 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	sreset	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end component;
@@ -578,8 +600,11 @@ begin
 		
 		clk		=>rclk,
 		ce      =>ram_ce,
+		sreset	=>csel_sreset,
 		rstn	=>rstn
 	);
+	sset_act<=sset_s and not sset_done;
+	ss_settled<=sset_done;
 	
 	fde_caddr<=fde_addr0 when fde_sel='0' else fde_addr1;
 	fde_daddr<=fde_addr1 when fde_sel='0' else fde_addr0;
@@ -685,6 +710,10 @@ begin
 			lfec_wr:="000";
 			ramabort<='0';
 			aborted<='0';
+			mclr_run<='1';
+			mclr_ptr<=(others=>'0');
+			mreq_l<='0'; mreq_s<='0'; mreq_d<='0';
+			sset_l<='0'; sset_s<='0'; sset_done<='0'; csel_sreset<='0';
 			--swren<='0';
 			--lwren<='0';
 		elsif rising_edge(rclk) then
@@ -727,9 +756,68 @@ begin
 				end if;
 				lfec_rd:=lfec_rd(1 downto 0) & fec_rd;
 				lfec_wr:=lfec_wr(1 downto 0) & fec_wr;
+				csel_sreset<='0';
+				sset_l<=ss_settle; sset_s<=sset_l;
+				if(sset_s='0' and sset_done='1')then
+					-- let go: the refresh count from the top, as after the reset
+					sset_done<='0';
+					refcount<=refint-1;
+					vidcount<=0;
+				end if;
 				case RAM_STATE is
 				when ST_IDLE =>
-					if(refcount=0)then
+					if(sset_act='1' and refcount/=0)then
+						if(rambusy='0' and bwcache_busy='0')then
+							if(bwcache_dirty='1')then
+								-- the write buffer out, as a switch does it
+								ramaddrh<=bwaddr_sel(awidth-brsize-1 downto 8-brsize);
+								rambgnaddr(brsize-1 downto 0)<=waddrmin;
+								ramendaddr(brsize-1 downto 0)<=waddrmax;
+								if(brsize<8)then
+									rambgnaddr(7 downto brsize)<=bwaddr_sel(7-brsize downto 0);
+									ramendaddr(7 downto brsize)<=bwaddr_sel(7-brsize downto 0);
+								end if;
+								for i in 0 to brblocks-1 loop
+									if(braddr(i)=('0' & bwaddr_sel))then
+										braddr(i)<=(others=>'1');
+										brcache_clr(i)<='1';
+									end if;
+								end loop;
+								if(bwcache_sel='0')then
+									bwaddr1<=(others=>'1');
+									bwcache_clr1<='1';
+								else
+									bwaddr0<=(others=>'1');
+									bwcache_clr0<='1';
+								end if;
+								bwcache_sel<=not bwcache_sel;
+								bw_switch_guard<='1';
+								wminmaxclr<='1';
+								ramwr<='1';
+								RAM_STATE<=ST_BWRITE;
+							else
+								for i in 0 to brblocks-1 loop
+									braddr(i)<=(others=>'1');
+									brcache_clr(i)<='1';
+								end loop;
+								brcache_sel<=0;
+								csel_sreset<='1';
+								bwcache_sel<='0';
+								bwaddr0<=(others=>'1');
+								bwaddr1<=(others=>'1');
+								bwcache_clr0<='1';
+								bwcache_clr1<='1';
+								wminmaxclr<='1';
+								vidcount<=0;
+								cpu_urgent_used<='0';
+								aborted<='0';
+								sset_done<='1';
+							end if;
+						end if;
+					elsif(sset_done='1')then
+						-- held idle until the let-go
+						null;
+					elsif(refcount=0)then
 						ramrefrsh<='1';
 						refcount<=refint-1;
 						RAM_STATE<=ST_REFRSH;
@@ -1056,6 +1144,12 @@ begin
 						ramendaddr<=(others=>'1');
 						ramwr<='1';
 						RAM_STATE<=ST_FECWRITE;
+					elsif(mclr_run='1' and rambusy='0')then
+						ramaddrh<=mclr_ptr;
+						rambgnaddr<=(others=>'0');
+						ramendaddr<=(others=>'1');
+						ramwr<='1';
+						RAM_STATE<=ST_MCLR;
 					elsif(vidcount>0)then
 						vidcount<=0;
 					else
@@ -1243,9 +1337,50 @@ begin
 						bcackx<=not bcackx;
 						RAM_STATE<=ST_IDLE;
 					end if;
+				when ST_MCLR =>
+					if(rambusy='0')then
+						-- a refresh at least every third row: the idle refreshes banked ahead would otherwise
+						-- let 63 rows of 256 words go by without one
+						if(refcount>2)then
+							refcount<=2;
+						else
+							refcount<=refcount-1;
+						end if;
+						if(mclr_ptr=conv_std_logic_vector(MCLR_ROWS-1,awidth-8))then
+							mclr_run<='0';
+							for i in 0 to brblocks-1 loop
+								braddr(i)<=(others=>'1');
+								brcache_clr(i)<='1';
+							end loop;
+						end if;
+						mclr_ptr<=mclr_ptr+1;
+						RAM_STATE<=ST_IDLE;
+					end if;
 				when others =>
 					RAM_STATE<=ST_IDLE;
 				end case;
+				-- the fill: from the start again while the reset is held; as the reset comes, the CPU's
+				-- write buffer dropped if it holds main RAM, and the read caches emptied, as they are
+				-- again when the fill ends
+				mreq_l<=mclr_req; mreq_s<=mreq_l; mreq_d<=mreq_s;
+				if(mreq_s='1')then
+					mclr_run<='1';
+					mclr_ptr<=(others=>'0');
+				end if;
+				if(mreq_s='1' and mreq_d='0')then
+					for i in 0 to brblocks-1 loop
+						braddr(i)<=(others=>'1');
+						brcache_clr(i)<='1';
+					end loop;
+					if(bwaddr_sel<MCLR_BWTOP)then
+						wminmaxclr<='1';
+						if(bwcache_sel='0')then
+							bwcache_clr0<='1';
+						else
+							bwcache_clr1<='1';
+						end if;
+					end if;
+				end if;
 			end if;
 		end if;
 	end process;
@@ -1272,6 +1407,7 @@ begin
 	
 	
 	ini_end<=rstn;
+	mclr_busy<=mclr_run;
 	
 	bfaddr<=b_addr(brsize-1 downto 0);
 
@@ -1429,13 +1565,13 @@ begin
 			"11" when RAM_STATE=ST_FECWRITE else
 			"01" when RAM_STATE=ST_GCLRDIRECT and gclr_mask=x"00FF" else
 			"10" when RAM_STATE=ST_GCLRDIRECT and gclr_mask=x"FF00" else
-			"11" when RAM_STATE=ST_GCLRDIRECT or RAM_STATE=ST_GCLRWRITE else
+			"11" when RAM_STATE=ST_GCLRDIRECT or RAM_STATE=ST_GCLRWRITE or RAM_STATE=ST_MCLR else
 			"01" when (RAM_STATE=ST_G0CLR or RAM_STATE=ST_G1CLR) and gmode(1)='0' else
 			"10" when (RAM_STATE=ST_G2CLR or RAM_STATE=ST_G3CLR) and gmode(1)='0' else
 			"11" when RAM_STATE=ST_G0CLR or RAM_STATE=ST_G1CLR or RAM_STATE=ST_G2CLR or RAM_STATE=ST_G3CLR else
 			"00";
 	ramwdat<=	gclr_buf_q and (not gclr_mask) when RAM_STATE=ST_GCLRWRITE else
-				(others=>'0') when RAM_STATE=ST_GCLRDIRECT or RAM_STATE=ST_G0CLR or RAM_STATE=ST_G1CLR or RAM_STATE=ST_G2CLR or RAM_STATE=ST_G3CLR else
+				(others=>'0') when RAM_STATE=ST_GCLRDIRECT or RAM_STATE=ST_MCLR or RAM_STATE=ST_G0CLR or RAM_STATE=ST_G1CLR or RAM_STATE=ST_G2CLR or RAM_STATE=ST_G3CLR else
 				ewdat		when RAM_STATE=ST_FDEWRITE else
 				fec_wdat	when RAM_STATE=ST_FECWRITE else
 				bwwdat0h & bwwdat0l when bwcache_sel='1' else

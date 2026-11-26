@@ -240,6 +240,11 @@ input   wire    [15:0]  cont1_trig,
 input   wire    [15:0]  cont2_trig,
 input   wire    [15:0]  cont3_trig,
 input   wire    [15:0]  cont4_trig
+`ifdef SIM_PORT
+    // the simulation's hold on the save-state engine, until the Pocket's bridge side is in
+    , input  wire           t_ss_save, t_ss_load, t_ss_go
+    , output wire    [1:0]  t_ss_status
+`endif
 
 );
 
@@ -576,6 +581,7 @@ reg   [3:0] div_snd2 = 4'd0;
 // finished. The picture goes black in the scan-out, whose timing runs on.
 wire  disk_busy;
 wire  pause = inmenu & ~disk_busy;
+wire  ss_freeze;
 
 always @(posedge clk40) begin
     div_sys  <= div_sys + 2'd1;
@@ -583,12 +589,13 @@ always @(posedge clk40) begin
     div_snd2 <= (div_snd2 == 4'd9) ? 4'd0 : div_snd2 + 4'd1;
     div_opm  <= (div_opm == 5'd19) ? 5'd0 : div_opm + 5'd1;
 
-    opm_ce_r[0] <= (div_snd2 == 4'd9) & ~pause;
-    opm_ce_r[1] <= (div_opm == 5'd19) & ~pause;
-    sys_ce_r    <= (&div_sys) & ~pause;
+    // a save state's freeze stops the machine but not the CPU, which runs the engine's code meanwhile
+    opm_ce_r[0] <= (div_snd2 == 4'd9) & ~pause & ~ss_freeze;
+    opm_ce_r[1] <= (div_opm == 5'd19) & ~pause & ~ss_freeze;
+    sys_ce_r    <= (&div_sys) & ~pause & ~ss_freeze;
     mpu_cep_r   <= ( div_sys[1] & div_sys[0]) & ~pause;
     mpu_cen_r   <= (~div_sys[1] & div_sys[0]) & ~pause;
-    snd_ce_r    <= (snd_clockmode ? (div_snd2 == 4'd9) : (div_snd == 4'd4)) & ~pause;
+    snd_ce_r    <= (snd_clockmode ? (div_snd2 == 4'd9) : (div_snd == 4'd4)) & ~pause & ~ss_freeze;
 end
 
 // ================================================================== inputs
@@ -1058,6 +1065,49 @@ end
 wire        led_unused;
 wire [1:0]  fd_active;
 
+// ================================================================== save states
+// rtl/state/x68k_state.sv: the 68000 taken and given back through its own bus, the machine frozen
+wire        ss_cpu_as, ss_cpu_rw, ss_cpu_uds, ss_cpu_lds, ss_cpu_en2, ss_cpu_pwrup, ss_dma_bus;
+wire [2:0]  ss_cpu_fc;
+wire [23:1] ss_cpu_addr;
+wire [15:0] ss_cpu_dout, ss_din, ss_w_do;
+wire        ss_own, ss_dtack_n, ss_vpa_n, ss_ipl7, ss_cpu_rst, ss_settle, ss_settled;
+wire [1:0]  ss_status;
+wire [15:0] ss_dbg_wait;
+wire        ss_dbg_stop;
+`ifdef SIM_PORT
+wire        ss_save = t_ss_save, ss_load = t_ss_load, ss_go = t_ss_go;
+assign      t_ss_status = ss_status;
+`else
+wire        ss_save = 1'b0, ss_load = 1'b0, ss_go = 1'b0;
+`endif
+
+// The clean point: the DMAC off the bus, and no sector passing between pocket_disk and the floppy
+// emulator, which the freeze stops whole (pocket_disk goes on, but with nothing asked of it)
+wire        ss_clean = ~ss_dma_bus & ~(|mist_rd[1:0]) & ~(|mist_wr[1:0]) & ~(|mist_ack);
+
+x68k_state u_state (
+    .clk        (clk40),
+    .rst        (machine_rst),
+    .ss_save    (ss_save),
+    .ss_load    (ss_load),
+    .ss_go      (ss_go),
+    .ss_status  (ss_status),
+    .w_addr     (6'd0),
+    .w_rd       (1'b0),
+    .w_wr       (1'b0),
+    .w_di       (16'd0),
+    .w_do       (ss_w_do),
+    .clean      (ss_clean),
+    .cpu_as     (ss_cpu_as),   .cpu_rw   (ss_cpu_rw),   .cpu_uds (ss_cpu_uds), .cpu_lds (ss_cpu_lds),
+    .cpu_fc     (ss_cpu_fc),   .cpu_addr (ss_cpu_addr), .cpu_dout (ss_cpu_dout),
+    .cpu_en2    (ss_cpu_en2),  .cpu_pwrup (ss_cpu_pwrup),
+    .own        (ss_own),      .dtack_n  (ss_dtack_n),  .vpa_n   (ss_vpa_n),   .din     (ss_din),
+    .ipl7       (ss_ipl7),     .cpu_rst  (ss_cpu_rst),
+    .freeze     (ss_freeze),   .settle   (ss_settle),   .settled (ss_settled),
+    .dbg_wait   (ss_dbg_wait), .dbg_stop (ss_dbg_stop)
+);
+
 X68K_top u_x68k (
     .ramclk      (clk80),
     .sysclk      (clk40),
@@ -1189,7 +1239,14 @@ X68K_top u_x68k (
     .rstn        (~machine_rst),
     .vid_mode    (2'b01),            // HB and VB of the box, a fixed size whatever the program sets;
                                      // HBw and VBw the program's own window, for the scan-out's crop
-    .mix_fix     (1'b1)
+    .mix_fix     (1'b1),
+
+    .ss_cpu_as   (ss_cpu_as),   .ss_cpu_rw   (ss_cpu_rw),   .ss_cpu_uds  (ss_cpu_uds),  .ss_cpu_lds (ss_cpu_lds),
+    .ss_cpu_fc   (ss_cpu_fc),   .ss_cpu_addr (ss_cpu_addr), .ss_cpu_dout (ss_cpu_dout),
+    .ss_cpu_en2  (ss_cpu_en2),  .ss_cpu_pwrup(ss_cpu_pwrup),.ss_dma_bus  (ss_dma_bus),
+    .ss_own      (ss_own),      .ss_dtack_n  (ss_dtack_n),  .ss_vpa_n    (ss_vpa_n),    .ss_din     (ss_din),
+    .ss_ipl7     (ss_ipl7),     .ss_cpu_rst  (ss_cpu_rst),
+    .ss_freeze   (ss_freeze),   .ss_settle   (ss_settle),   .ss_settled  (ss_settled)
 );
 
 // ============================================================ DIAGNOSTICS
