@@ -35,7 +35,86 @@ package dma63450_pkg is
 		ST_BUSCONT,
 		ST_WAIT
 	);
+	-- a save state's port carries these as bits
+	function st2v(st :dma_state_t) return std_logic_vector;
+	function v2st(v :std_logic_vector(4 downto 0)) return dma_state_t;
+	function n2v(n :integer; w :integer) return std_logic_vector;
 end package;
+
+package body dma63450_pkg is
+	function st2v(st :dma_state_t) return std_logic_vector is
+	begin
+		case st is
+		when ST_IDLE => return "00000";
+		when ST_RQWAIT => return "00001";
+		when ST_BUSWAIT => return "00010";
+		when ST_SETSADDR => return "00011";
+		when ST_READ => return "00100";
+		when ST_CHDIR => return "00101";
+		when ST_WRITE => return "00110";
+		when ST_NEXT => return "00111";
+		when ST_L32_SETUP => return "01000";
+		when ST_L32_ACK => return "01001";
+		when ST_NBLOCK => return "01010";
+		when ST_CONT => return "01011";
+		when ST_CHAINBUSWAIT => return "01100";
+		when ST_CHAINH => return "01101";
+		when ST_CHAINHA => return "01110";
+		when ST_CHAINL => return "01111";
+		when ST_CHAINLA => return "10000";
+		when ST_CHAINC => return "10001";
+		when ST_CHAINCA => return "10010";
+		when ST_CHAINNH => return "10011";
+		when ST_CHAINNHA => return "10100";
+		when ST_CHAINNL => return "10101";
+		when ST_CHAINNLA => return "10110";
+		when ST_BUSCONT => return "10111";
+		when ST_WAIT => return "11000";
+		end case;
+	end function;
+	function v2st(v :std_logic_vector(4 downto 0)) return dma_state_t is
+	begin
+		case v is
+		when "00000" => return ST_IDLE;
+		when "00001" => return ST_RQWAIT;
+		when "00010" => return ST_BUSWAIT;
+		when "00011" => return ST_SETSADDR;
+		when "00100" => return ST_READ;
+		when "00101" => return ST_CHDIR;
+		when "00110" => return ST_WRITE;
+		when "00111" => return ST_NEXT;
+		when "01000" => return ST_L32_SETUP;
+		when "01001" => return ST_L32_ACK;
+		when "01010" => return ST_NBLOCK;
+		when "01011" => return ST_CONT;
+		when "01100" => return ST_CHAINBUSWAIT;
+		when "01101" => return ST_CHAINH;
+		when "01110" => return ST_CHAINHA;
+		when "01111" => return ST_CHAINL;
+		when "10000" => return ST_CHAINLA;
+		when "10001" => return ST_CHAINC;
+		when "10010" => return ST_CHAINCA;
+		when "10011" => return ST_CHAINNH;
+		when "10100" => return ST_CHAINNHA;
+		when "10101" => return ST_CHAINNL;
+		when "10110" => return ST_CHAINNLA;
+		when "10111" => return ST_BUSCONT;
+		when "11000" => return ST_WAIT;
+		when others => return ST_IDLE;
+		end case;
+	end function;
+	function n2v(n :integer; w :integer) return std_logic_vector is
+	variable r	:std_logic_vector(w-1 downto 0);
+	variable x	:integer;
+	begin
+		x:=n;
+		for i in 0 to w-1 loop
+			if((x mod 2)=1)then r(i):='1'; else r(i):='0'; end if;
+			x:=x/2;
+		end loop;
+		return r;
+	end function;
+end package body;
 
 LIBRARY	IEEE;
 USE	IEEE.STD_LOGIC_1164.ALL;
@@ -114,7 +193,15 @@ port(
 	scsi_mode	:in std_logic := '0';
 	rstn		:in std_logic;
 
-	sabevt_out	:out std_logic := '0'
+	sabevt_out	:out std_logic := '0';
+
+	-- a save state's port (while the machine is frozen): a chain through every register, the numbers
+	-- and the state through an image taken by ss_cap and put back by ss_com
+	ss_sh		:in std_logic := '0';
+	ss_cap		:in std_logic := '0';
+	ss_com		:in std_logic := '0';
+	ss_si		:in std_logic := '0';
+	ss_so		:out std_logic
 );
 end dma63450_ch;
 
@@ -210,6 +297,11 @@ signal PCL_ABORT_EVT  :std_logic;
 signal START_VALID    :std_logic;
 signal DMA_ERROR_CODE :std_logic_vector(4 downto 0);
 signal	eng		:std_logic;
+signal	busreq_i	:std_logic;
+
+-- the save state's chain, from ss_si (c_err's input) to ss_so (the image's top)
+signal	c_err,c_cnt,c_main,c_act,c_gcr,c_fc,c_mode,c_drq,c_srff,c_pcli,c_regwr	:std_logic;
+signal	ss_img	:std_logic_vector(11 downto 0);		-- STATE, bytecnt, PCL_LOW_COUNT, PCL_PULSE_CNT
 
 component g_srff
 port(
@@ -220,7 +312,9 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	sh		:in std_logic := '0';
+	si		:in std_logic := '0'
 );
 end component;
 begin
@@ -323,11 +417,17 @@ DMA_ERROR_CODE<=
         "00001" when START_CERR='1' or CNT_CERR='1' else
         "00000";
 
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(2 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				REGWR_ACTIVE<='0';
 				WRITE_REJECT<='0';
+			elsif(ss_sh='1')then
+				ss_v := REGWR_ACTIVE & WRITE_REJECT & c_pcli;
+				REGWR_ACTIVE<=ss_v(1);
+				WRITE_REJECT<=ss_v(0);
 			elsif(ce='1')then
 				if(regwr/="00")then
 					REGWR_ACTIVE<='1';
@@ -348,6 +448,8 @@ DMA_ERROR_CODE<=
                 if rising_edge(clk) then
                         if(rstn='0')then
                                 PCL_PULSE_CNT<=0;
+                        elsif(ss_com='1')then
+                                PCL_PULSE_CNT<=conv_integer(ss_img(2 downto 0));
                         elsif(ce='1')then
                                 if(START_VALID='1' and DCR_PCL="10" and
                                    DCR_DTYPE(0)='0')then
@@ -361,12 +463,20 @@ DMA_ERROR_CODE<=
 
 	S_NDTset <= donei;
 	S_DITset <= '0';
-        process(clk,rstn)begin
+        process(clk,rstn)
+	variable ss_v	:std_logic_vector(2 downto 0);
+	begin
                 if rising_edge(clk) then
                         if(rstn='0')then
                                 PCLI_PREV<='0';
                                 PCL_LOW_COUNT<=0;
                                 S_PCTset<='0';
+			elsif(ss_com='1')then
+				PCL_LOW_COUNT<=conv_integer(ss_img(4 downto 3));
+			elsif(ss_sh='1')then
+				ss_v := PCLI_PREV & S_PCTset & c_srff;
+				PCLI_PREV<=ss_v(1);
+				S_PCTset<=ss_v(0);
                         elsif(ce='1')then
                                 S_PCTset<='0';
 
@@ -384,12 +494,12 @@ DMA_ERROR_CODE<=
                 end if;
         end process;
 
-	COCR	:g_srff port map(S_COCset,S_COCres,S_COC,clk,ce,rstn);
-	BTCR	:g_srff port map(S_BTCset,S_BTCres,S_BTC,clk,ce,rstn);
-	NDTR	:g_srff port map(S_NDTset,S_NDTres,S_NDT,clk,ce,rstn);
-	ERRR	:g_srff port map(S_ERRset,S_ERRres,S_ERR,clk,ce,rstn);
-	DITR	:g_srff port map(S_DITset,S_DITres,S_DIT,clk,ce,rstn);
-	PCTR	:g_srff port map(S_PCTset,S_PCTres,S_PCT,clk,ce,rstn);
+	COCR	:g_srff port map(S_COCset,S_COCres,S_COC,clk,ce,rstn,ss_sh,c_drq);
+	BTCR	:g_srff port map(S_BTCset,S_BTCres,S_BTC,clk,ce,rstn,ss_sh,S_COC);
+	NDTR	:g_srff port map(S_NDTset,S_NDTres,S_NDT,clk,ce,rstn,ss_sh,S_BTC);
+	ERRR	:g_srff port map(S_ERRset,S_ERRres,S_ERR,clk,ce,rstn,ss_sh,S_NDT);
+	DITR	:g_srff port map(S_DITset,S_DITres,S_DIT,clk,ce,rstn,ss_sh,S_ERR);
+	PCTR	:g_srff port map(S_PCTset,S_PCTres,S_PCT,clk,ce,rstn,ss_sh,S_DIT);
 
 	S_BTCres<=regwdat(14) when regaddr(5 downto 1)="00000" and regwr(1)='1' else '0';
 	SABevt<='1' when CCR_SAB='1' and CHactive='1' else '0';
@@ -406,12 +516,18 @@ DMA_ERROR_CODE<=
 
 	process(clk,rstn)
 	variable ldrqx	:std_logic;
+	variable ss_v	:std_logic_vector(3 downto 0);
 	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				drqx<='0';
 				drqe<='0';
 				ldrqx:='0';
+			elsif(ss_sh='1')then
+				ss_v := drqx & ldrqx & drqe & c_mode;
+				drqx<=ss_v(2);
+				ldrqx:=ss_v(1);
+				drqe<=ss_v(0);
 			elsif(ce = '1')then
 				drqx<=drq;
 				if(drqx='1' and ldrqx='0')then
@@ -424,7 +540,9 @@ DMA_ERROR_CODE<=
 		end if;
 	end process;
 
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(42 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				DCR_XRM<=(others=>'0');
@@ -446,6 +564,27 @@ DMA_ERROR_CODE<=
 				CPR_CP<=(others=>'0');
 				NIV<=x"0F";
 				EIV<=x"0F";
+			elsif(ss_sh='1')then
+				ss_v := DCR_XRM & DCR_DTYPE & DCR_DPS & DCR_PCL & OCR_DIR & OCR_BTD & OCR_SIZE & OCR_CHAIN & OCR_REQG & SCR_MAC & SCR_DAC & CCR_STR & CCR_CNT & CCR_HLT & CCR_SAB & CCR_INT & CPR_CP & NIV & EIV & c_fc;
+				DCR_XRM<=ss_v(41 downto 40);
+				DCR_DTYPE<=ss_v(39 downto 38);
+				DCR_DPS<=ss_v(37);
+				DCR_PCL<=ss_v(36 downto 35);
+				OCR_DIR<=ss_v(34);
+				OCR_BTD<=ss_v(33);
+				OCR_SIZE<=ss_v(32 downto 31);
+				OCR_CHAIN<=ss_v(30 downto 29);
+				OCR_REQG<=ss_v(28 downto 27);
+				SCR_MAC<=ss_v(26 downto 25);
+				SCR_DAC<=ss_v(24 downto 23);
+				CCR_STR<=ss_v(22);
+				CCR_CNT<=ss_v(21);
+				CCR_HLT<=ss_v(20);
+				CCR_SAB<=ss_v(19);
+				CCR_INT<=ss_v(18);
+				CPR_CP<=ss_v(17 downto 16);
+				NIV<=ss_v(15 downto 8);
+				EIV<=ss_v(7 downto 0);
 			elsif(ce = '1')then
 				CCR_STR<='0';
 				CCR_SAB<='0';
@@ -501,10 +640,17 @@ DMA_ERROR_CODE<=
 	end process;
 
 	-- MFC, DFC and BFC have no reset, as upstream's
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(9 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				null;
+			elsif(ss_sh='1')then
+				ss_v := MFC & DFC & BFC & c_gcr;
+				MFC<=ss_v(8 downto 6);
+				DFC<=ss_v(5 downto 3);
+				BFC<=ss_v(2 downto 0);
 			elsif(ce = '1')then
 				if(regaddr(5 downto 1)="10100" and regwr(0)='1' and PROTECTED_BLOCK='0')then
 					MFC<=regwdat(2 downto 0);
@@ -526,11 +672,17 @@ DMA_ERROR_CODE<=
 	S_ACT<=CHactive;
 	buschk<=reqwait when STATE=ST_BUSWAIT or STATE=ST_CHAINBUSWAIT else '0';
 
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(4 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				GCR_BT <= (others => '0');
 				GCR_BR <= (others => '0');
+			elsif(ss_sh='1')then
+				ss_v := GCR_BT & GCR_BR & c_act;
+				GCR_BT<=ss_v(3 downto 2);
+				GCR_BR<=ss_v(1 downto 0);
 			elsif(ce = '1')then
 				if(regaddr(5 downto 1)="11111" and (regwr(0)='1' or regwr(1)='1'))then
 					GCR_BT <= regwdat(3 downto 2);
@@ -553,11 +705,17 @@ DMA_ERROR_CODE<=
 		x"000" & GCR_BT & GCR_BR when regaddr(5 downto 1)="11111" else
 		x"0000";
 
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(2 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				CHactive<='0';
 				STRpend<='0';
+			elsif(ss_sh='1')then
+				ss_v := CHactive & STRpend & c_main;
+				CHactive<=ss_v(1);
+				STRpend<=ss_v(0);
 			elsif(ce = '1')then
 				if(START_VALID='1')then
 					CHactive<='1';
@@ -582,11 +740,13 @@ DMA_ERROR_CODE<=
 	eng<='1' when busact='1' and DMA_ERROR_EVT='0' and reqwait='0' and
 	              STATE/=ST_IDLE and STATE/=ST_RQWAIT else '0';
 
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(8 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				STATE<=ST_IDLE;
-				busreq<='0';
+				busreq_i<='0';
 				bytecnt<=0;
 				CCR_CNT_clr<='0';
 				int_comp<='0';
@@ -595,6 +755,19 @@ DMA_ERROR_CODE<=
 				CONTMODE<='0';
 				reqwait<='0';
 				drqeclr<='0';
+			elsif(ss_com='1')then
+				STATE<=v2st(ss_img(11 downto 7));
+				bytecnt<=conv_integer(ss_img(6 downto 5));
+			elsif(ss_sh='1')then
+				ss_v := busreq_i & CCR_CNT_clr & int_comp & S_BTCset & MFC_BFC & CONTMODE & reqwait & drqeclr & c_cnt;
+				busreq_i<=ss_v(7);
+				CCR_CNT_clr<=ss_v(6);
+				int_comp<=ss_v(5);
+				S_BTCset<=ss_v(4);
+				MFC_BFC<=ss_v(3);
+				CONTMODE<=ss_v(2);
+				reqwait<=ss_v(1);
+				drqeclr<=ss_v(0);
 			elsif(ce = '1')then
 				CCR_CNT_clr<='0';
 				int_comp<='0';
@@ -602,7 +775,7 @@ DMA_ERROR_CODE<=
 				MFC_BFC<='0';
 				drqeclr<='0';
 				if(DMA_ERROR_EVT='1')then
-					busreq<='0';
+					busreq_i<='0';
 					STATE<=ST_IDLE;
 					reqwait<='0';
 					drqeclr<='1';
@@ -611,9 +784,9 @@ DMA_ERROR_CODE<=
 				elsif(eng='1')then
 					STATE<=e_state;
 					if(e_br_set='1')then
-						busreq<='1';
+						busreq_i<='1';
 					elsif(e_br_clr='1')then
-						busreq<='0';
+						busreq_i<='0';
 					end if;
 					if(e_rw_set='1')then
 						reqwait<='1';
@@ -630,7 +803,7 @@ DMA_ERROR_CODE<=
 					when ST_IDLE =>
 						if(CHactive='1')then
 							if(MERR_EVT='1')then
-								busreq<='0';
+								busreq_i<='0';
 								STATE<=ST_IDLE;
 							elsif(is_ch3='0') then
 								drqeclr<='1';
@@ -638,7 +811,7 @@ DMA_ERROR_CODE<=
 							if(MERR_EVT='0')then
 								CONTMODE<='0';
 								if(OCR_CHAIN(1)='1')then
-									busreq<='1';
+									busreq_i<='1';
 									STATE<=ST_CHAINBUSWAIT;
 									reqwait<='1';
 								else
@@ -658,11 +831,11 @@ DMA_ERROR_CODE<=
 								drqeclr<='1';
 							end if;
 						elsif(CCR_HLT='1')then
-							busreq<='0';
+							busreq_i<='0';
 						else
 							case OCR_REQG is
 							when "00" | "01" =>
-								busreq<='1';
+								busreq_i<='1';
 								bytecnt<=0;
 								STATE<=ST_BUSWAIT;
 								reqwait<='1';
@@ -670,7 +843,7 @@ DMA_ERROR_CODE<=
 								case DCR_XRM is
 								when "10" | "11"=>
 									if(drqe='1' and drqx='1')then
-										busreq<='1';
+										busreq_i<='1';
 										bytecnt<=0;
 										STATE<=ST_BUSWAIT;
 										reqwait<='1';
@@ -678,7 +851,7 @@ DMA_ERROR_CODE<=
 									end if;
 								when others =>
 									if(drqx='1')then
-										busreq<='1';
+										busreq_i<='1';
 										bytecnt<=0;
 										STATE<=ST_BUSWAIT;
 										reqwait<='1';
@@ -689,7 +862,7 @@ DMA_ERROR_CODE<=
 								case DCR_XRM is
 								when "10" | "11" =>
 									if((drqe='1' and drqx='1') or CONTMODE='0')then
-										busreq<='1';
+										busreq_i<='1';
 										CONTMODE<='1';
 										STATE<=ST_BUSWAIT;
 										reqwait<='1';
@@ -697,7 +870,7 @@ DMA_ERROR_CODE<=
 									end if;
 								when others =>
 									if(drqx='1' or CONTMODE='0')then
-										busreq<='1';
+										busreq_i<='1';
 										CONTMODE<='1';
 										STATE<=ST_BUSWAIT;
 										reqwait<='1';
@@ -710,12 +883,12 @@ DMA_ERROR_CODE<=
 						end if;
 					-- waiting for the bus, not yet given it (given it, it is the engine's)
 					when ST_BUSWAIT =>
-						busreq<='1';
+						busreq_i<='1';
 					when ST_CHAINBUSWAIT =>
 						if(CHactive='1')then
-							busreq<='1';
+							busreq_i<='1';
 						else
-							busreq<='0';
+							busreq_i<='0';
 							STATE<=ST_IDLE;
 						end if;
 					when others =>
@@ -728,12 +901,18 @@ DMA_ERROR_CODE<=
 
 	process(clk,rstn)
 	variable lCNT	:std_logic;
+	variable ss_v	:std_logic_vector(3 downto 0);
 	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				TERR_CNT<='0';
 				CERR_CNT<='0';
 				lCNT:='0';
+			elsif(ss_sh='1')then
+				ss_v := TERR_CNT & CERR_CNT & lCNT & c_err;
+				TERR_CNT<=ss_v(2);
+				CERR_CNT<=ss_v(1);
+				lCNT:=ss_v(0);
 			elsif(ce = '1')then
 				TERR_CNT<='0';
 				CERR_CNT<='0';
@@ -752,11 +931,17 @@ DMA_ERROR_CODE<=
 	CERR_SET<=CERR_CNT;
 	TERR_SET<=TERR_CNT;
 
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(6 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				S_ERRset<='0';
 				S_CER<=(others=>'0');
+			elsif(ss_sh='1')then
+				ss_v := S_ERRset & S_CER & ss_si;
+				S_ERRset<=ss_v(5);
+				S_CER<=ss_v(4 downto 0);
 			elsif(ce = '1')then
 				S_ERRset<='0';
 				if(S_ERRres='1')then
@@ -796,6 +981,30 @@ DMA_ERROR_CODE<=
 	bt<=GCR_BT;
 	br<=GCR_BR;
 
+	-- the save state's image of the numbers and the state: taken at ss_cap, shifted on the chain
+	process(clk)begin
+		if rising_edge(clk) then
+			if(ss_cap='1')then
+				ss_img<=st2v(STATE) & n2v(bytecnt,2) & n2v(PCL_LOW_COUNT,2) & n2v(PCL_PULSE_CNT,3);
+			elsif(ss_sh='1')then
+				ss_img<=ss_img(10 downto 0) & c_regwr;
+			end if;
+		end if;
+	end process;
+	c_err<=S_ERRset;
+	c_cnt<=TERR_CNT;
+	c_main<=busreq_i;
+	c_act<=CHactive;
+	c_gcr<=GCR_BT(1);
+	c_fc<=MFC(2);
+	c_mode<=DCR_XRM(1);
+	c_drq<=drqx;
+	c_srff<=S_PCT;
+	c_pcli<=PCLI_PREV;
+	c_regwr<=REGWR_ACTIVE;
+	ss_so<=ss_img(11);
+
+	busreq<=busreq_i;
 	o_state<=STATE;
 	o_reqwait<=reqwait;
 	o_err<=DMA_ERROR_EVT;

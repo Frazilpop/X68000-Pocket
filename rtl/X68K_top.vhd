@@ -217,6 +217,8 @@ port(
 	ss_cpu_en2  :out std_logic;		-- the CPU's PHI2 enable, as it counts its E clock
 	ss_cpu_pwrup:out std_logic;		-- its power-up reset, which sets the E clock back
 	ss_dma_bus  :out std_logic;		-- the DMAC has the bus
+	ss_vbl      :out std_logic;		-- the renderer's vertical blank
+	ss_vidbusy  :out std_logic;		-- a raster copy or a graphics fast clear under way
 	ss_own      :in std_logic := '0';
 	ss_dtack_n  :in std_logic := '1';
 	ss_vpa_n    :in std_logic := '1';
@@ -226,6 +228,22 @@ port(
 	ss_freeze   :in std_logic := '0';	-- the CRTC's raster held (the rest freezes by the enables)
 	ss_settle   :in std_logic := '0';	-- memcont: write buffer out, read caches empty, the SDRAM held idle
 	ss_settled  :out std_logic;
+	-- the simulation's: parts reset alone, so a fork's loaded run shows what each holds (0 vidcont, 1 the
+	-- sprite engine, 2 the VRAM ports, 3 the DMAC, 4 the MFP, 5 the raster copy); tied off in a build
+	ss_prst     :in std_logic_vector(7 downto 0) := (others=>'0');
+	-- the parts' ports, while frozen: a chain through their registers (ss_clen bits from ss_si to ss_so;
+	-- ss_cap takes the images of what isn't bits, ss_com puts them back) and words by address
+	ss_sh       :in std_logic := '0';
+	ss_cap      :in std_logic := '0';
+	ss_com      :in std_logic := '0';
+	ss_si       :in std_logic := '0';
+	ss_so       :out std_logic;
+	ss_clen     :out std_logic_vector(10 downto 0);
+	ss_pen      :in std_logic := '0';
+	ss_pa       :in std_logic_vector(7 downto 0) := (others=>'0');
+	ss_pwr      :in std_logic := '0';
+	ss_pd       :in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_pq       :out std_logic_vector(15 downto 0);
 
 	vis_mem     :in std_logic_vector(3 downto 0) := "0000"
 );
@@ -248,6 +266,8 @@ signal	pwrsw	:std_logic;
 signal	vid_rstn	:std_logic;
 signal scan_rstn, render_rstn, scan_lsel :std_logic;
 signal render_hb, render_vb :std_logic;
+signal ss_pen_dma, ss_pwr_dma :std_logic;
+signal ss_pq_dma :std_logic_vector(15 downto 0);
 signal scan_video_mode :std_logic_vector(1 downto 0);
 signal pixel_ce_pipe :std_logic_vector(1 downto 0);
 signal pixel_sync_pipe :std_logic_vector(6 downto 0);
@@ -1138,6 +1158,7 @@ component tvram_psram
 port(
 	clk			:in std_logic;
 	rstn		:in std_logic;
+	settle		:in std_logic := '0';
 	cpu_addr	:in std_logic_vector(17 downto 0);
 	cpu_wdat	:in std_logic_vector(15 downto 0);
 	cpu_rd		:in std_logic;
@@ -1187,6 +1208,7 @@ component gvram_psram
 port(
 	clk			:in std_logic;
 	rstn		:in std_logic;
+	settle		:in std_logic := '0';
 	hcomp		:in std_logic;
 	g00_addr	:in std_logic_vector(17 downto 0); g00_rd :in std_logic; g00_rdat :out std_logic_vector(15 downto 0);
 	g01_addr	:in std_logic_vector(17 downto 0); g01_rd :in std_logic; g01_rdat :out std_logic_vector(15 downto 0);
@@ -1349,7 +1371,18 @@ port(
 	is_ch3		:in std_logic;
 	scsi_mode	:in std_logic := '0';
 	rstn		:in std_logic;
-	ch3_sabevt	:out std_logic := '0'
+	ch3_sabevt	:out std_logic := '0';
+	ss_sh		:in std_logic := '0';
+	ss_cap		:in std_logic := '0';
+	ss_com		:in std_logic := '0';
+	ss_si		:in std_logic := '0';
+	ss_so		:out std_logic;
+	ss_clen		:out std_logic_vector(10 downto 0);
+	ss_pen		:in std_logic := '0';
+	ss_pa		:in std_logic_vector(4 downto 0) := (others=>'0');
+	ss_pwr		:in std_logic := '0';
+	ss_pd		:in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_pq		:out std_logic_vector(15 downto 0)
 );
 
 end component;
@@ -2115,6 +2148,7 @@ port(
 
 	vidclk		:in std_logic;
 	vid_ce      :in std_logic := '1';
+	ss_frz	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end component;
@@ -2928,6 +2962,8 @@ begin
 	ss_cpu_en2  <= (not dma_bconte) and mpu_cen;
 	ss_cpu_pwrup<= not cpu_rstn;
 	ss_dma_bus  <= dma_bconte;
+	ss_vbl      <= render_vb;
+	ss_vidbusy  <= vr_rcpybusy or vr_fcbusy;
 
 	mpu_addr(0) <= not mpu_ldsn and mpu_udsn;
 
@@ -3092,8 +3128,23 @@ begin
 		is_ch3		=>'0',
 		scsi_mode	=>SASI_SCSI,
 		ch3_sabevt	=>open,
-		rstn	=>srstn
+		rstn	=>srstn and not ss_prst(3),
+		ss_sh	=>ss_sh,
+		ss_cap	=>ss_cap,
+		ss_com	=>ss_com,
+		ss_si	=>ss_si,
+		ss_so	=>ss_so,
+		ss_clen	=>ss_clen,
+		ss_pen	=>ss_pen_dma,
+		ss_pa	=>ss_pa(4 downto 0),
+		ss_pwr	=>ss_pwr_dma,
+		ss_pd	=>ss_pd,
+		ss_pq	=>ss_pq_dma
 	);
+	-- the save state's word port: 00-1F the DMAC's store
+	ss_pen_dma<=ss_pen when ss_pa(7 downto 5)="000" else '0';
+	ss_pwr_dma<=ss_pwr when ss_pa(7 downto 5)="000" else '0';
+	ss_pq<=ss_pq_dma;
 
 	i3delay	:delayer generic map(3)port map(dma_int,INT3,sysclk,sys_ce,srstn);
 
@@ -3354,7 +3405,8 @@ begin
 
 	TVRAM_PSRAM_I : tvram_psram port map(
 		clk			=>vidclk,
-		rstn		=>mem_rstn,
+		rstn		=>mem_rstn and not ss_prst(2),
+		settle		=>ss_settle,
 		cpu_addr	=>ram_addr(17 downto 0),
 		cpu_wdat	=>ram_wdat,
 		cpu_rd		=>ram_rd and tv_is_tvram,
@@ -3401,7 +3453,8 @@ begin
 
 	GVRAM_PSRAM_I : gvram_psram port map(
 		clk			=>vidclk,
-		rstn		=>mem_rstn,
+		rstn		=>mem_rstn and not ss_prst(2),
+		settle		=>ss_settle,
 		hcomp		=>HCOMP,
 		g00_addr	=>g00_addr(17 downto 0), g00_rd =>g00_rd, g00_rdat =>bram_g00_rdat,
 		g01_addr	=>g01_addr(17 downto 0), g01_rd =>g01_rd, g01_rdat =>bram_g01_rdat,
@@ -3941,7 +3994,8 @@ begin
 
 		vidclk	=>vidclk,
 		vid_ce  =>vid_ce,
-		rstn	=>render_rstn
+		ss_frz	=>ss_freeze,
+		rstn	=>render_rstn and not ss_prst(0)
 	);
 	
 	rcpy	:rastercopy generic map(
@@ -3965,7 +4019,7 @@ begin
 		
 		clk		=>sysclk,
 		ce      =>sys_ce,
-		rstn		=>srstn
+		rstn		=>srstn and not ss_prst(5)
 	);
 	
 	iowait_rcpy	<=vr_rcpybgn and vr_rcpybusy;
@@ -4034,7 +4088,7 @@ begin
 	
 		clk		=>sprclk,
 		ce      =>vid_ce,
-		rstn	=>srstn and render_rstn
+		rstn	=>srstn and render_rstn and not ss_prst(1)
 	);
 
 	spreg	:sprregs port map(
@@ -4515,7 +4569,7 @@ begin
 			
 		clk		=>sysclk,
 		ce      =>sys_ce,
-		rstn	=>srstn
+		rstn	=>srstn and not ss_prst(4)
 	);
 	
 	scc_u	:scc generic map(

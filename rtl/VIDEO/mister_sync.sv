@@ -3,6 +3,7 @@
 module mister_sync #(parameter PRECOMPUTED_WINDOW = 0)
 (
 	input               gclk,
+	input               hold,       // a save state's freeze: the frame's clock count stands still
 	input               rstn,
 	input [51:0]        window_config,
 	input  [15:0]       LRAMDAT,
@@ -323,7 +324,7 @@ module mister_sync #(parameter PRECOMPUTED_WINDOW = 0)
 	always_ff @(posedge gclk)
 		if (~rstn)            fclk <= 21'd0;
 		else if (frame_wrap)  fclk <= 21'd0;
-		else if (!frame_long) fclk <= fclk + 21'd1;
+		else if (!frame_long && !hold) fclk <= fclk + 21'd1;
 
 	// A box shorter than the mode's nominal height, in a frame the floor has lengthened. Heavy Nova's
 	// R04 of 243 cuts the box to 243 lines, from VCOUNT 1, one line after the VS: on the Pocket a white

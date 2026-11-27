@@ -17,6 +17,7 @@
 module tvram_psram (
   input  wire        clk,
   input  wire        rstn,
+  input  wire        settle,           // a save state's let-go, in both runs: the caches and the turn forgotten
 
   input  wire [17:0] cpu_addr,                 // [1:0] the plane, [17:2] the word in it
   input  wire [15:0] cpu_wdat,
@@ -183,6 +184,11 @@ module tvram_psram (
       cpy_pending <= 1'b0;
       cpy_active  <= 1'b0;
       cpy_ack     <= 1'b0;
+    end else if (settle && st == S_IDLE && !fill_active && !cpy_active && !cpy_pending) begin
+      // a save state's let-go, in the run that saved and in a loaded one alike (gvram_psram's)
+      valid0   <= 1'b0;
+      valid1   <= 1'b0;
+      cpu_turn <= 1'b0;
     end else begin
       if (!cpy_req) cpy_seen <= 1'b0;
       else if (!cpy_seen) begin

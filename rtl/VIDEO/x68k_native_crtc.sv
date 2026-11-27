@@ -124,7 +124,7 @@ module x68k_native_crtc
     wire timing_f1;
     mister_sync #(.PRECOMPUTED_WINDOW(1)) timing (
         .window_config(c_window),
-        .gclk(pclk), .rstn(scan_reset_n), .LRAMDAT(LRAMDAT),
+        .gclk(pclk), .hold(freeze), .rstn(scan_reset_n), .LRAMDAT(LRAMDAT),
         .HMODE(c_HMODE),
         .VMODE(c_VMODE),
         .HRL(c_HRL),

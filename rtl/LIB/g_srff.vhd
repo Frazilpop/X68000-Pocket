@@ -10,7 +10,9 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	sh		:in std_logic := '0';	-- a save state's chain: q takes si
+	si		:in std_logic := '0'
 );
 end g_srff;
 
@@ -20,6 +22,8 @@ begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				q<='0';
+			elsif(sh = '1')then
+				q<=si;
 			elsif(ce = '1')then
 				if(reset='1')then
 					q<='0';

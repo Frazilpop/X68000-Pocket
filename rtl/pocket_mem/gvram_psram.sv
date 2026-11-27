@@ -34,6 +34,7 @@
 module gvram_psram (
   input  wire        clk,
   input  wire        rstn,
+  input  wire        settle,           // a save state's let-go, in both runs: the caches and the turns forgotten
   input  wire        hcomp,
 
   input  wire [17:0] g00_addr, input wire g00_rd, output wire [15:0] g00_rdat,
@@ -233,6 +234,13 @@ module gvram_psram (
       cpu_done    <= 1'b0;
       cpu_turn    <= 1'b0;
       clr_turn    <= 1'b0;
+      for (i = 0; i < 4; i = i + 1) caddrh[i] <= 10'h3FF;
+    end else if (settle && st == S_IDLE && !fill_active && !clr_active) begin
+      // a save state's let-go, in the run that saved and in a loaded one alike: nothing the state
+      // doesn't hold is left to decide the next fetch (the machine is frozen, the renderer between lines)
+      valid    <= 8'd0;
+      cpu_turn <= 1'b0;
+      clr_turn <= 1'b0;
       for (i = 0; i < 4; i = i + 1) caddrh[i] <= 10'h3FF;
     end else begin
       // a new row to fetch, when none is in hand

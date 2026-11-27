@@ -166,6 +166,7 @@ port(
 
 	vidclk		:in std_logic;
 	vid_ce      :in std_logic := '1';
+	ss_frz	:in std_logic := '0';	-- a save state's freeze: the 15 kHz line counter stands still
 	rstn	:in std_logic
 );
 end vidcont;
@@ -913,6 +914,7 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 	early15 <= '1' when hfreq='0' and hres="00" else '0';
 	process(vidclk) begin
 		if rising_edge(vidclk) then
+			if(ss_frz='0')then	-- the freeze
 			s15_hc_d <= hcomp;
 			if hcomp='1' and s15_hc_d='0' then
 				s15_llen <= s15_lcnt;
@@ -924,6 +926,7 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 				snap15 <= '1';
 			else
 				snap15 <= '0';
+			end if;
 			end if;
 		end if;
 	end process;

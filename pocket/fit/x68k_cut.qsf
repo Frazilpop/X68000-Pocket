@@ -117,5 +117,6 @@ set_instance_assignment -name VIRTUAL_PIN ON -to native_video*
 set_instance_assignment -name VIRTUAL_PIN ON -to disk_mode_i*
 set_instance_assignment -name VIRTUAL_PIN ON -to sxsi_inject*
 set_instance_assignment -name VIRTUAL_PIN ON -to vis_mem*
+set_instance_assignment -name VIRTUAL_PIN ON -to ss_*
 
 set_global_assignment -name LAST_QUARTUS_VERSION "21.1.1 Lite Edition"

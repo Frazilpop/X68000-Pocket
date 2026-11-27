@@ -75,7 +75,13 @@ static struct {
     uint32_t rtc_date = 0x20261105, rtc_time = 0x00120000;   // what APF tells the core, BCD
     long sdram_fill = -1;          // --sdram-fill: main RAM starts holding this word, as the card's SDRAM holds anything
     int state_fork = -1;           // --state-fork F: a save at frame F; once frozen the run forks, the child loads
-    int fork_delay = 1040;         // --fork-delay N: the saving run's go held N clocks of 40 MHz, so both let go on one clock
+    int fork_delay = -1;           // --fork-delay N: the saving run's go held N clocks of 40 MHz after the fork; by default
+                                   // it goes as the loaded run tells it, so the two let go --fork-hold periods apart
+    int fork_hold = 0;             // --fork-hold K: the saving run lets go K x 134,680 clocks of 40 MHz after the loaded run:
+                                   // 3,367 clocks of 40 MHz are 6,248 of 74.25 (the card's side in the same phase), and the
+                                   // let-go waits for the 68000's E clock, a turn every 40; so the freeze lasts longer in
+                                   // the saving run with every phase the same, and what keeps time through it shows
+    int fork_reset = 0;            // --fork-reset MASK: the loaded run resets these parts alone first (X68K_top's ss_prst)
 } opt;
 
 static double sim_us() { return now_fs * 1e-9; }
@@ -103,7 +109,7 @@ static long main_ram(long fill);
 static bool ram_check_due;          // a reset asked: main RAM counted at the first access after a pause of 1 ms
 static uint64_t last_bus_fs;
 static FILE *times_f;              // --state-fork: each access's end, in clocks of 40 MHz from the let-go, the first 2,000,000
-static uint64_t letgo_c40; static long times_n;
+static uint64_t letgo_c40, letgo_fs; static long times_n;   // the let-go: a fork's times after it are from it
 static void bus_end() {
     if (times_f && times_n < 2000000) { fprintf(times_f, "%llu %06x %c\n", (unsigned long long)(c40 - letgo_c40), tr_addr & 0xfffffe, tr_rw ? 'R' : 'W'); times_n++; }
     if (bus_total == 0 || (ram_check_due && now_fs - last_bus_fs > 1000000000000ull)) {
@@ -128,7 +134,7 @@ static void bus_end() {
     region_reads[a >> 20]++;
     if (snd_log_f && tr_rw == 0 && ((a >= 0xe90000 && a < 0xe90004) || (a >= 0xe92000 && a < 0xe92004) || (a >= 0xe9a004 && a < 0xe9a008))) {
         bool lo = tr_mask & 1;
-        fprintf(snd_log_f, "%.3f %06x %02x\n", now_fs * 1e-9, a | (lo ? 1 : 0), lo ? tr_data & 0xff : (tr_data >> 8) & 0xff);
+        fprintf(snd_log_f, "%.3f %06x %02x\n", (now_fs - letgo_fs) * 1e-9, a | (lo ? 1 : 0), lo ? tr_data & 0xff : (tr_data >> 8) & 0xff);
     }
     if (io_log_f && ((a >= 0xe88000 && a < 0xe88040) || (a >= 0xe9a000 && a < 0xe9a008))) io_log(a);
     if (trace_f && trace_n < opt.trace_max && frame_no >= opt.trace_from) {
@@ -657,7 +663,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)");
     exit(2);
 }
 
@@ -671,6 +677,10 @@ static void usage() {
 static int fork_phase;             // 0 waiting for F, 1 asked, 2 child: load asked, 3 the go asked, 4 done
 static bool fork_child;
 static uint64_t fork_c40;
+static int fork_pipe[2] = {-1, -1};  // the loaded run's let-go, in clocks after the fork, to the saving run
+static uint64_t fork_go_at, fork_child_lg;
+static const uint64_t FORK_PERIOD = 134680;
+static uint64_t fork_target;         // the saving run's let-go, held (t_ss_hold) until a clock or so before it
 static void reopen(FILE *&f, const std::string &path, const char *mode) { if (f) { fclose(f); f = fopen(path.c_str(), mode); } }
 static void fork_tick() {
     t->t_ss_save = 0; t->t_ss_load = 0; t->t_ss_go = 0;
@@ -685,6 +695,7 @@ static void fork_tick() {
             printf("state: frozen at %.1f us, %llu clocks after the ask\n", sim_us(), (unsigned long long)(c40 - fork_c40));
             fflush(stdout);
             for (FILE *f : {frames_f, trace_f, snd_log_f, fm_f, pcm_f, wav_f, io_log_f, apf_log_f}) if (f) fflush(f);
+            if (pipe(fork_pipe) != 0) { perror("pipe"); exit(2); }
             pid_t pid = fork();
             if (pid < 0) { perror("fork"); exit(2); }
             fork_child = pid == 0;
@@ -712,20 +723,45 @@ static void fork_tick() {
             // the same clock: the APF side (clk_74a) then stands in the same phase to the machine in both, and a
             // card read after the let-go lands on the same clock
             fork_phase = fork_child ? 2 : 5;
-            if (fork_child) t->t_ss_load = 1;
+            if (fork_child) { t->t_ss_load = 1; t->t_ss_prst = opt.fork_reset; if (opt.fork_reset) printf("state: parts %02x reset\n", opt.fork_reset); }
         }
         break;
     case 2:
-        if (c40 - fork_c40 > 4 && st == 2) { t->t_ss_go = 1; fork_phase = 3; }
+        if (c40 - fork_c40 >= 16) t->t_ss_prst &= 0x80;     // bit 7, the ports left unloaded, held to the let-go
+        if (c40 - fork_c40 > 16 && st == 2) { t->t_ss_go = 1; fork_phase = 3; }
         break;
     case 5:
-        if (c40 - fork_c40 >= (uint64_t)opt.fork_delay) { t->t_ss_go = 1; fork_phase = 3; }
+        if (!fork_go_at) {
+            if (opt.fork_delay >= 0) fork_go_at = opt.fork_delay;
+            else {
+                uint64_t lg = 0;
+                if (read(fork_pipe[0], &lg, sizeof lg) != sizeof lg) { printf("state: no let-go from the loaded run\n"); exit(2); }
+                fork_child_lg = lg;
+                // the go well ahead, the let-go held until the clock before the target: the engine lets go at the
+                // E clock's next turn, which the target is on, as the loaded run's let-go was
+                fork_target = lg + (uint64_t)opt.fork_hold * FORK_PERIOD;
+                fork_go_at = fork_target > 1500 + (c40 - fork_c40) ? fork_target - 1500 : c40 - fork_c40;
+                t->t_ss_hold = 1;
+                printf("state: the loaded run let go %llu clocks after the fork; this one lets go at %llu\n", (unsigned long long)lg, (unsigned long long)fork_target);
+            }
+        }
+        if (c40 - fork_c40 >= fork_go_at) { t->t_ss_go = 1; fork_phase = 3; }
         break;
     case 3:
+        // the frame read the hold gates comes 20-60 clocks before the let-go (the RTE's reads after it): let it
+        // take the E clock's turn that puts the let-go on the target (measured, 27 Nov)
+        if (fork_target && c40 - fork_c40 + 60 >= fork_target) t->t_ss_hold = 0;
         if (st == 0 && c40 - fork_c40 > 8) {
             printf("state: let go at %.1f us, %llu clocks after the fork\n", sim_us(), (unsigned long long)(c40 - fork_c40)); fflush(stdout);
+            t->t_ss_prst = 0;
+            if (!fork_child && fork_child_lg) {
+                uint64_t d = c40 - fork_c40 - fork_child_lg;
+                printf("state: %llu clocks after the loaded run (%s)\n", (unsigned long long)d,
+                       d % FORK_PERIOD ? "NOT a whole number of periods: the card's side and the E clock in another phase" : "every phase the same");
+            }
+            if (fork_child) { uint64_t lg = c40 - fork_c40; if (write(fork_pipe[1], &lg, sizeof lg) != sizeof lg) perror("pipe"); }
             fork_phase = 4;
-            letgo_c40 = c40; times_f = fopen((opt.out + "/times_after.txt").c_str(), "w");
+            letgo_c40 = c40; letgo_fs = now_fs; times_f = fopen((opt.out + "/times_after.txt").c_str(), "w");
         }
         if (st == 3) { printf("state: error after the go\n"); fork_phase = 4; }
         break;
@@ -776,6 +812,8 @@ int main(int argc, char **argv) {
         else if (a == "--sdram-fill") opt.sdram_fill = strtol(next(), nullptr, 16);
         else if (a == "--state-fork") opt.state_fork = atoi(next());
         else if (a == "--fork-delay") opt.fork_delay = atoi(next());
+        else if (a == "--fork-hold") opt.fork_hold = atoi(next());
+        else if (a == "--fork-reset") opt.fork_reset = strtol(next(), nullptr, 16);
 #if VM_TRACE
         else if (a == "--vcd") { vcd_path = next(); vcd_from = atof(next()); vcd_to = atof(next()); Verilated::traceEverOn(true); }
 #endif
@@ -812,7 +850,7 @@ int main(int argc, char **argv) {
     Co apf = apf_main();
     apf_h = apf.h; apf_wait = 1;
     t->cont1_key = 0; t->cont2_key = 0; t->t_clr = 0;
-    t->t_ss_save = 0; t->t_ss_load = 0; t->t_ss_go = 0;
+    t->t_ss_save = 0; t->t_ss_load = 0; t->t_ss_go = 0; t->t_ss_prst = 0; t->t_ss_hold = 0;
     const uint64_t half80 = 6248000, half74 = 6734000;   // fs, 80.025 and 74.25 MHz
 #else
     t->plllock = 0; t->rstn = 0; t->ldr_aen = 0; t->ldr_wr = 0; t->ldr_done = 0; t->mist_ack = 0; t->mist_buffwr = 0;
@@ -942,7 +980,7 @@ int main(int argc, char **argv) {
                 }
                 if (pcm_f && (int)t->pcm_raw != pcm_q) {
                     pcm_q = t->pcm_raw;
-                    fprintf(pcm_f, "%llu %d\n", (unsigned long long)c40, (pcm_q & 0x800) ? pcm_q - 0x1000 : pcm_q);
+                    fprintf(pcm_f, "%llu %d\n", (unsigned long long)(c40 - letgo_c40), (pcm_q & 0x800) ? pcm_q - 0x1000 : pcm_q);
                 }
 #endif
 #ifdef SIM_PORT

@@ -76,7 +76,23 @@ port(
 	scsi_mode	:in std_logic := '0';
 	rstn		:in std_logic;
 
-	ch3_sabevt	:out std_logic := '0'
+	ch3_sabevt	:out std_logic := '0';
+
+	-- a save state's port, while the machine is frozen: a chain through the channels and the arbiter
+	-- (ss_clen bits, ss_si in, ss_so out; the numbers and the states through images taken by ss_cap and
+	-- put back by ss_com), and the store of the address and count registers a word at a time (ss_pa:
+	-- the channel, then MAR high and low, DAR, BAR, MTC, BTC)
+	ss_sh		:in std_logic := '0';
+	ss_cap		:in std_logic := '0';
+	ss_com		:in std_logic := '0';
+	ss_si		:in std_logic := '0';
+	ss_so		:out std_logic;
+	ss_clen		:out std_logic_vector(10 downto 0);
+	ss_pen		:in std_logic := '0';
+	ss_pa		:in std_logic_vector(4 downto 0) := (others=>'0');
+	ss_pwr		:in std_logic := '0';
+	ss_pd		:in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_pq		:out std_logic_vector(15 downto 0)
 );
 
 end DMA63450;
@@ -251,7 +267,12 @@ port(
 	is_ch3		:in std_logic;
 	scsi_mode	:in std_logic := '0';
 	rstn		:in std_logic;
-	sabevt_out	:out std_logic := '0'
+	sabevt_out	:out std_logic := '0';
+	ss_sh		:in std_logic := '0';
+	ss_cap		:in std_logic := '0';
+	ss_com		:in std_logic := '0';
+	ss_si		:in std_logic := '0';
+	ss_so		:out std_logic
 );
 end component;
 
@@ -264,6 +285,12 @@ signal	scsiv	:std_logic_vector(3 downto 0);
 signal	st_rd	:std_logic_vector(15 downto 0);
 signal	is_st	:std_logic;
 signal	rdat_v	:slv16_a;
+
+-- the save state's chain: the channels in turn (one left out passes it on), the arbiter, then the image
+constant CH_CLEN	:integer := 99;
+signal	ch_si,ch_so	:std_logic_vector(3 downto 0);
+signal	c_arb,c_bw	:std_logic;
+signal	ss_img	:std_logic_vector(21 downto 0);		-- actch, bwcount, brcount
 
 begin
 	dtc <= '0';
@@ -301,6 +328,7 @@ begin
 	variable	channel	:integer range 0 to 4;
 	variable	c_pri	:std_logic_vector(3 downto 0);
 	variable	n_pri	:std_logic_vector(3 downto 0);
+	variable ss_v	:std_logic_vector(12 downto 0);
 	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
@@ -310,6 +338,15 @@ begin
 				pri3(1 downto 0)<="00";
 				actch<=4;
 				busactv<=(others=>'0');
+			elsif(ss_com='1')then
+				actch<=conv_integer(ss_img(21 downto 19));
+			elsif(ss_sh='1')then
+				ss_v := pri0(1 downto 0) & pri1(1 downto 0) & pri2(1 downto 0) & pri3(1 downto 0) & busactv & ch_so(3);
+				pri0(1 downto 0)<=ss_v(11 downto 10);
+				pri1(1 downto 0)<=ss_v(9 downto 8);
+				pri2(1 downto 0)<=ss_v(7 downto 6);
+				pri3(1 downto 0)<=ss_v(5 downto 4);
+				busactv<=ss_v(3 downto 0);
 			elsif(ce = '1')then
 				c_pri:="1111";
 				channel:=4;
@@ -458,7 +495,12 @@ begin
 			is_ch3		=>is3v(i),
 			scsi_mode	=>scsiv(i),
 			rstn		=>rstn,
-			sabevt_out	=>chsab(i)
+			sabevt_out	=>chsab(i),
+			ss_sh		=>ss_sh,
+			ss_cap		=>ss_cap,
+			ss_com		=>ss_com,
+			ss_si		=>ch_si(i),
+			ss_so		=>ch_so(i)
 		);
 		end generate;
 		g_off: if not(i/=1 or HAS_CH1) generate
@@ -468,8 +510,11 @@ begin
 			ch_act(i)<='0'; ch_bytecnt(i)<=0; ch_drqx(i)<='0'; ch_xrm(i)<="00"; ch_dtype(i)<="00";
 			ch_dps(i)<='0'; ch_dir(i)<='0'; ch_size(i)<="00"; ch_chain(i)<="00"; ch_reqgs(i)<="00";
 			ch_mac(i)<="00"; ch_dac(i)<="00"; ch_cnt(i)<='0'; ch_hlt(i)<='0'; chsab(i)<='0';
+			ch_so(i)<=ch_si(i);
 		end generate;
 	end generate;
+
+	ch_si<=ch_so(2 downto 0) & ss_si;
 
 	gc_bt<=chbt(3);
 	gc_br<=chbr(3);
@@ -484,10 +529,15 @@ begin
 	doneo3<=donev(3);
 
 	busreqv(4)<='1';
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(1 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				lm_as<='0';
+			elsif(ss_sh='1')then
+				ss_v := lm_as & c_arb;
+				lm_as<=ss_v(0);
 			elsif(ce = '1')then
 				lm_as<=m_as;
 			end if;
@@ -537,9 +587,33 @@ begin
                 end case;
         end process;
 
-	-- the store's row: the channel on the bus, else the one the CPU addresses
+	-- the save state's chain, on from the arbiter, and the image of the numbers
+	c_arb<=pri0(1 downto 0)(1);
+	c_bw<=lrar_allow;
+	process(clk)begin
+		if rising_edge(clk) then
+			if(ss_cap='1')then
+				ss_img<=n2v(actch,3) & n2v(bwcount,11) & n2v(brcount,8);
+			elsif(ss_sh='1')then
+				ss_img<=ss_img(20 downto 0) & c_bw;
+			end if;
+		end if;
+	end process;
+	ss_so<=ss_img(21);
+	ss_clen<=n2v(CH_CLEN*3+36,11) when not HAS_CH1 else n2v(CH_CLEN*4+36,11);
+
+	-- the store's row: the channel on the bus, else the one the CPU addresses (the save state's port's,
+	-- while it has it)
 	cpuch<=conv_integer(addrin(7 downto 6));
-	sel<=actch when actch/=4 else cpuch;
+	sel<=conv_integer(ss_pa(4 downto 3)) when ss_pen='1' else actch when actch/=4 else cpuch;
+	ss_pq<=	MAR(31 downto 16) when ss_pa(2 downto 0)="000" else
+			MAR(15 downto 0) when ss_pa(2 downto 0)="001" else
+			DAR(31 downto 16) when ss_pa(2 downto 0)="010" else
+			DAR(15 downto 0) when ss_pa(2 downto 0)="011" else
+			BAR(31 downto 16) when ss_pa(2 downto 0)="100" else
+			BAR(15 downto 0) when ss_pa(2 downto 0)="101" else
+			MTC when ss_pa(2 downto 0)="110" else
+			BTC;
 	MAR<=MAR_s(sel);
 	DAR<=DAR_s(sel);
 	BAR<=BAR_s(sel);
@@ -648,6 +722,20 @@ begin
 						mtc_zero(sel)<='0';
 					end if;
 				end if;
+			elsif(ss_pwr='1')then
+				-- the save state's port: a word into the row it has
+				case ss_pa(2 downto 0) is
+				when "000" => MAR_s(sel)<=ss_pd & MAR(15 downto 0);
+				when "001" => MAR_s(sel)<=MAR(31 downto 16) & ss_pd;
+				when "010" => DAR_s(sel)<=ss_pd & DAR(15 downto 0);
+				when "011" => DAR_s(sel)<=DAR(31 downto 16) & ss_pd;
+				when "100" => BAR_s(sel)<=ss_pd & BAR(15 downto 0);
+				when "101" => BAR_s(sel)<=BAR(31 downto 16) & ss_pd;
+				when "110" =>
+					MTC_s(sel)<=ss_pd;
+					if(ss_pd=x"0000")then mtc_zero(sel)<='1'; else mtc_zero(sel)<='0'; end if;
+				when others => BTC_s(sel)<=ss_pd;
+				end case;
 			end if;
 		end if;
 	end process;
@@ -1459,12 +1547,19 @@ begin
 
 	process(clk,rstn)
 	variable usage_next :integer range 0 to 129;
+	variable ss_v	:std_logic_vector(1 downto 0);
 	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				bwcount<=0;
 				brcount<=0;
 				lrar_allow<='1';
+			elsif(ss_com='1')then
+				bwcount<=conv_integer(ss_img(18 downto 8));
+				brcount<=conv_integer(ss_img(7 downto 0));
+			elsif(ss_sh='1')then
+				ss_v := lrar_allow & lm_as;
+				lrar_allow<=ss_v(0);
 			elsif(ce='1')then
 				usage_next:=brcount;
 
