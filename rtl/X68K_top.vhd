@@ -218,7 +218,8 @@ port(
 	ss_cpu_pwrup:out std_logic;		-- its power-up reset, which sets the E clock back
 	ss_dma_bus  :out std_logic;		-- the DMAC has the bus
 	ss_vbl      :out std_logic;		-- the renderer's vertical blank
-	ss_vidbusy  :out std_logic;		-- a raster copy or a graphics fast clear under way
+	ss_vidbusy  :out std_logic;		-- a raster copy or a graphics fast clear under way, or vidcont away from its rest
+	ss_kbidle   :out std_logic;		-- the keyboard controller at rest, nothing to or from the keyboard
 	ss_own      :in std_logic := '0';
 	ss_dtack_n  :in std_logic := '1';
 	ss_vpa_n    :in std_logic := '1';
@@ -229,8 +230,8 @@ port(
 	ss_settle   :in std_logic := '0';	-- memcont: write buffer out, read caches empty, the SDRAM held idle
 	ss_settled  :out std_logic;
 	-- the simulation's: parts reset alone, so a fork's loaded run shows what each holds (0 vidcont, 1 the
-	-- sprite engine, 2 the VRAM ports, 3 the DMAC, 4 what the MFP's chain carries, 5 the raster copy); tied off in a build
-	ss_prst     :in std_logic_vector(7 downto 0) := (others=>'0');
+	-- sprite engine, 2 the VRAM ports, 3 the DMAC, 4 what the MFP's chain carries, 5 the raster copy, 6 what the CRTC's chain carries, 8 the keyboard path's; 7 leaves the ports unloaded); tied off in a build
+	ss_prst     :in std_logic_vector(15 downto 0) := (others=>'0');
 	-- the parts' ports, while frozen: a chain through their registers (ss_clen bits from ss_si to ss_so;
 	-- ss_cap takes the images of what isn't bits, ss_com puts them back) and words by address
 	ss_sh       :in std_logic := '0';
@@ -268,10 +269,13 @@ signal scan_rstn, render_rstn, scan_lsel :std_logic;
 signal render_hb, render_vb :std_logic;
 signal ss_pen_dma, ss_pwr_dma :std_logic;
 signal ss_pq_dma :std_logic_vector(15 downto 0);
--- the chain: ss_si, the DMAC, the MFP, ss_so
-signal ss_so_dma :std_logic;
+-- the chain: ss_si, the DMAC, the MFP, vidcont, the CRTC, ss_so
+signal ss_so_dma, ss_so_mfp, ss_so_vid :std_logic;
 signal ss_clen_dma :std_logic_vector(10 downto 0);
-constant MFP_CLEN :integer := 143;
+constant MFP_CLEN :integer := 176;	-- 143, then the keyboard controller's 33
+constant VID_CLEN :integer := 50;
+constant CRTC_CLEN :integer := 95;
+signal vid_ssidle :std_logic;
 signal scan_video_mode :std_logic_vector(1 downto 0);
 signal pixel_ce_pipe :std_logic_vector(1 downto 0);
 signal pixel_sync_pipe :std_logic_vector(6 downto 0);
@@ -1457,6 +1461,8 @@ component x68k_native_crtc
 port(
     config_clk, pclk, scan_ready :in std_logic;
     freeze      :in std_logic := '0';
+    ss_sh, ss_cap, ss_com, ss_si, ss_rst :in std_logic := '0';
+    ss_so       :out std_logic;
     active_mode :in std_logic_vector(3 downto 0);
     scan_LRAMSEL, render_hblank, render_vblank, render_reset_n, scan_reset_n :out std_logic;
 	LRAMSEL		:out std_logic;
@@ -2154,6 +2160,10 @@ port(
 	vidclk		:in std_logic;
 	vid_ce      :in std_logic := '1';
 	ss_frz	:in std_logic := '0';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_idle	:out std_logic;
 	rstn	:in std_logic
 );
 end component;
@@ -2427,9 +2437,13 @@ port(
 	ce      :in std_logic := '1';
 	rstn	:in std_logic;
 	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
 	ss_si	:in std_logic := '0';
 	ss_so	:out std_logic;
-	ss_rst	:in std_logic := '0'
+	ss_kbidle :out std_logic;
+	ss_rst	:in std_logic := '0';
+	ss_kbrst :in std_logic := '0'
 );
 end component;
 
@@ -2972,7 +2986,7 @@ begin
 	ss_cpu_pwrup<= not cpu_rstn;
 	ss_dma_bus  <= dma_bconte;
 	ss_vbl      <= render_vb;
-	ss_vidbusy  <= vr_rcpybusy or vr_fcbusy;
+	ss_vidbusy  <= vr_rcpybusy or vr_fcbusy or not vid_ssidle;	-- vidcont not at its rest below the picture
 
 	mpu_addr(0) <= not mpu_ldsn and mpu_udsn;
 
@@ -3622,6 +3636,7 @@ begin
 	CRTC	:x68k_native_crtc
 	port map(
         config_clk =>sysclk, pclk =>scanclk, scan_ready =>scan_ready, freeze =>ss_freeze,
+        ss_sh =>ss_sh, ss_cap =>ss_cap, ss_com =>ss_com, ss_si =>ss_so_vid, ss_so =>ss_so, ss_rst =>ss_prst(6),
         active_mode =>scan_mode, scan_LRAMSEL =>scan_lsel,
         render_hblank =>render_hb, render_vblank =>render_vb,
         render_reset_n =>render_rstn, scan_reset_n =>scan_rstn,
@@ -4005,6 +4020,10 @@ begin
 		vidclk	=>vidclk,
 		vid_ce  =>vid_ce,
 		ss_frz	=>ss_freeze,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_so_mfp,
+		ss_so	=>ss_so_vid,
+		ss_idle	=>vid_ssidle,
 		rstn	=>render_rstn and not ss_prst(0)
 	);
 	
@@ -4581,11 +4600,15 @@ begin
 		ce      =>sys_ce,
 		rstn	=>srstn,
 		ss_sh	=>ss_sh,
+		ss_cap	=>ss_cap,
+		ss_com	=>ss_com,
 		ss_si	=>ss_so_dma,
-		ss_so	=>ss_so,
-		ss_rst	=>ss_prst(4)
+		ss_so	=>ss_so_mfp,
+		ss_kbidle =>ss_kbidle,
+		ss_rst	=>ss_prst(4),
+		ss_kbrst =>ss_prst(8)
 	);
-	ss_clen<=ss_clen_dma + MFP_CLEN;
+	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN;
 	
 	scc_u	:scc generic map(
 		CLKCYC	=>SCFREQ

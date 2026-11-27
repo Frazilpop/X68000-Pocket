@@ -32,7 +32,17 @@ module pocket_kbd #(
     input  wire       host_dat,
     output reg        dev_clk = 1'b1,
     output reg        dev_dat = 1'b1,
-    output reg        ready = 1'b0       // the controller has set the keyboard up
+    output reg        ready = 1'b0,      // the controller has set the keyboard up
+    // a save state's chain while frozen (rtl/state/x68k_state.sv, the parts' ports): the keys as sent
+    // and ready, 10 bits from ss_si to ss_so, taken only at rest (idle: nothing to send or under way,
+    // the quiet time over), so ss_com sets the quiet time to 0 as it was. crst resets what the chain
+    // carries (the simulation's part reset)
+    input  wire       ss_sh,
+    input  wire       ss_com,
+    input  wire       ss_si,
+    output wire       ss_so,
+    output wire       idle,
+    input  wire       crst
 );
     localparam [2:0] S_IDLE = 3'd0, S_SEND = 3'd1, S_RTS = 3'd2, S_RECV = 3'd3, S_WAIT = 3'd4;
 
@@ -80,11 +90,18 @@ module pocket_kbd #(
         end
     end
 
+    assign ss_so = told[N-1];
+    assign idle  = st == S_IDLE && qn == 2'd0 && brk == {N{1'b0}} && t == 19'd0;
+
     always @(posedge clk) begin
-        if (rst) begin
+        if (rst || crst) begin
             st <= S_IDLE; dev_clk <= 1'b1; dev_dat <= 1'b1;
             q <= 24'd0; qn <= 2'd0; arg <= 1'b0; led_arg <= 1'b0;
             told <= {N{1'b0}}; brk <= {N{1'b0}}; ready <= 1'b0; t <= QUIET[18:0];
+        end else if (ss_sh) begin
+            {told, ready} <= {told[N-2:0], ready, ss_si};
+        end else if (ss_com) begin
+            t <= 19'd0;
         end else if (ce) begin
             if (t != 0) t <= t - 19'd1;
             case (st)

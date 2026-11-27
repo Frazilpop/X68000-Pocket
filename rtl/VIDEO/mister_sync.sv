@@ -4,6 +4,11 @@ module mister_sync #(parameter PRECOMPUTED_WINDOW = 0)
 (
 	input               gclk,
 	input               hold,       // a save state's freeze: the frame's clock count stands still
+	// a save state's port: the counters as one word, ss_q, read while frozen (when nothing here moves);
+	// ss_ld puts ss_d back into them
+	input               ss_ld,
+	input  [59:0]       ss_d,
+	output [59:0]       ss_q,
 	input               rstn,
 	input [51:0]        window_config,
 	input  [15:0]       LRAMDAT,
@@ -323,6 +328,7 @@ module mister_sync #(parameter PRECOMPUTED_WINDOW = 0)
 	                  (frame_long || (&VCOUNT));
 	always_ff @(posedge gclk)
 		if (~rstn)            fclk <= 21'd0;
+		else if (ss_ld)       fclk <= ss_d[59:39];
 		else if (frame_wrap)  fclk <= 21'd0;
 		else if (!frame_long && !hold) fclk <= fclk + 21'd1;
 
@@ -374,6 +380,8 @@ module mister_sync #(parameter PRECOMPUTED_WINDOW = 0)
 			HRTC_b <= 1;
 			VRTC_b <= 1;
 			flines <= 0;
+		end else if (ss_ld) begin
+			{flines, VCOUNT, HUCOUNT, dotpu_cnt, LSEL, field, HRTC, VRTC, HRTC_b, VRTC_b, HCOMPw, HCOMPl} <= ss_d[38:0];
 		end else if (pix_ce) begin
 			dotpu_cnt <= dotpu_cnt + 1'd1;
 			HCOMPw <= 0;
@@ -441,6 +449,7 @@ module mister_sync #(parameter PRECOMPUTED_WINDOW = 0)
 		end
 	end
 
+	assign ss_q     = {fclk, flines, VCOUNT, HUCOUNT, dotpu_cnt, LSEL, field, HRTC, VRTC, HRTC_b, VRTC_b, HCOMPw, HCOMPl};
 	assign LRAMSEL  = LSEL;
 	assign HCOMP    = HCOMPb & pix_ce;
 	assign VCOMP    = VCOMPb & pix_ce;

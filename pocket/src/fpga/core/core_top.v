@@ -244,7 +244,7 @@ input   wire    [15:0]  cont4_trig
     // the simulation's hold on the save-state engine, until the Pocket's bridge side is in
     , input  wire           t_ss_save, t_ss_load, t_ss_go
     , output wire    [1:0]  t_ss_status
-    , input  wire    [7:0]  t_ss_prst         // parts reset alone, in a fork's loaded run
+    , input  wire   [15:0]  t_ss_prst         // parts reset alone, in a fork's loaded run
     , input  wire           t_ss_hold         // the let-go held, in a fork's saving run
 `endif
 
@@ -674,6 +674,12 @@ wire       ky = keys_y  & (k1[7] | k2[7]);
 wire       kl = keys_xl & (k1[8] | k2[8]);
 wire       set_12 = (key_set == 2'd1), set_yn = (key_set == 2'd2), set_sr = ~set_12 & ~set_yn;
 wire kbd_clk, kbd_dat, kbd_hclk, kbd_hdat, kbd_ready;
+wire kbd_ss_sh, kbd_ss_com, kbd_ss_si, kbd_ss_so, kbd_idle, kbd_crst;   // its part of the save state's chain
+`ifdef SIM_PORT
+assign kbd_crst = t_ss_prst[8];
+`else
+assign kbd_crst = 1'b0;
+`endif
 pocket_kbd u_kbd (
     .clk      (clk40),
     .ce       (sys_ce_r),
@@ -683,7 +689,13 @@ pocket_kbd u_kbd (
     .host_dat (kbd_hdat),
     .dev_clk  (kbd_clk),
     .dev_dat  (kbd_dat),
-    .ready    (kbd_ready)
+    .ready    (kbd_ready),
+    .ss_sh    (kbd_ss_sh),
+    .ss_com   (kbd_ss_com),
+    .ss_si    (kbd_ss_si),
+    .ss_so    (kbd_ss_so),
+    .idle     (kbd_idle),
+    .crst     (kbd_crst)
 );
 
 // ================================================================== RTC
@@ -1074,7 +1086,7 @@ wire [1:0]  fd_active;
 
 // ================================================================== save states
 // rtl/state/x68k_state.sv: the 68000 taken and given back through its own bus, the machine frozen
-wire        ss_cpu_as, ss_cpu_rw, ss_cpu_uds, ss_cpu_lds, ss_cpu_en2, ss_cpu_pwrup, ss_dma_bus, ss_vbl, ss_vidbusy;
+wire        ss_cpu_as, ss_cpu_rw, ss_cpu_uds, ss_cpu_lds, ss_cpu_en2, ss_cpu_pwrup, ss_dma_bus, ss_vbl, ss_vidbusy, ss_kbidle;
 wire [2:0]  ss_cpu_fc;
 wire [23:1] ss_cpu_addr;
 wire [15:0] ss_cpu_dout, ss_din, ss_w_do;
@@ -1083,7 +1095,10 @@ wire [1:0]  ss_status;
 wire [15:0] ss_dbg_wait;
 wire        ss_dbg_stop;
 wire        ss_p_sh, ss_p_cap, ss_p_com, ss_p_si, ss_p_so, ss_p_en, ss_p_wr;
-wire [10:0] ss_p_clen;
+wire [10:0] ss_p_clen, ss_x_clen;
+wire        ss_x_so;                    // the board's chain out, into pocket_kbd's, which ends it
+assign      kbd_ss_sh = ss_p_sh, kbd_ss_com = ss_p_com, kbd_ss_si = ss_x_so;
+assign      ss_p_so = kbd_ss_so, ss_p_clen = ss_x_clen + 11'd10;
 wire [7:0]  ss_p_a;
 wire [15:0] ss_p_d, ss_p_q;
 `ifdef SIM_PORT
@@ -1093,10 +1108,12 @@ assign      t_ss_status = ss_status;
 wire        ss_save = 1'b0, ss_load = 1'b0, ss_go = 1'b0;
 `endif
 
-// The clean point: the DMAC off the bus, no raster copy or graphics fast clear under way, and no
+// The clean point: the DMAC off the bus, no raster copy or graphics fast clear under way, vidcont at
+// its rest below the picture (its line fetch over, none asked for), the keyboard at rest at both ends
+// (KBCONV and pocket_kbd: nothing to send, under way or waited for), and no
 // sector passing between pocket_disk and the floppy emulator, which the freeze stops whole
 // (pocket_disk goes on, but with nothing asked of it); the engine adds vertical blank
-wire        ss_clean = ~ss_dma_bus & ~ss_vidbusy & ~(|mist_rd[1:0]) & ~(|mist_wr[1:0]) & ~(|mist_ack);
+wire        ss_clean = ~ss_dma_bus & ~ss_vidbusy & ss_kbidle & kbd_idle & ~(|mist_rd[1:0]) & ~(|mist_wr[1:0]) & ~(|mist_ack);
 
 x68k_state u_state (
     .clk        (clk40),
@@ -1265,12 +1282,12 @@ X68K_top u_x68k (
     .ss_cpu_as   (ss_cpu_as),   .ss_cpu_rw   (ss_cpu_rw),   .ss_cpu_uds  (ss_cpu_uds),  .ss_cpu_lds (ss_cpu_lds),
     .ss_cpu_fc   (ss_cpu_fc),   .ss_cpu_addr (ss_cpu_addr), .ss_cpu_dout (ss_cpu_dout),
     .ss_cpu_en2  (ss_cpu_en2),  .ss_cpu_pwrup(ss_cpu_pwrup),.ss_dma_bus  (ss_dma_bus),
-    .ss_vbl      (ss_vbl),      .ss_vidbusy  (ss_vidbusy),
+    .ss_vbl      (ss_vbl),      .ss_vidbusy  (ss_vidbusy),  .ss_kbidle   (ss_kbidle),
     .ss_own      (ss_own),      .ss_dtack_n  (ss_dtack_n),  .ss_vpa_n    (ss_vpa_n),    .ss_din     (ss_din),
     .ss_ipl7     (ss_ipl7),     .ss_cpu_rst  (ss_cpu_rst),
     .ss_freeze   (ss_freeze),   .ss_settle   (ss_settle),   .ss_settled  (ss_settled),
     .ss_sh       (ss_p_sh),     .ss_cap      (ss_p_cap),    .ss_com      (ss_p_com),    .ss_si      (ss_p_si),
-    .ss_so       (ss_p_so),     .ss_clen     (ss_p_clen),
+    .ss_so       (ss_x_so),     .ss_clen     (ss_x_clen),
     .ss_pen      (ss_p_en),     .ss_pa       (ss_p_a),      .ss_pwr      (ss_p_wr),     .ss_pd      (ss_p_d),
     .ss_pq       (ss_p_q)
 `ifdef SIM_PORT

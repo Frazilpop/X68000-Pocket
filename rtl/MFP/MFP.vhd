@@ -76,11 +76,16 @@ port(
 	rstn	:in std_logic;
 	-- a save state's chain while frozen (SAVESTATES.md, the ports): GPIP, the timers, the interrupts and
 	-- rxfull_acked, MFP_CLEN bits from ss_si to ss_so; the registers the program writes go back by its
-	-- writes. ss_rst resets what the chain carries alone (the simulation's part reset)
+	-- writes. ss_rst resets what the chain carries alone (the simulation's part reset). Then the keyboard
+	-- controller's (KBCONV, its idle in ss_kbidle, ss_kbrst its part reset), ss_cap and ss_com its image
 	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
 	ss_si	:in std_logic := '0';
 	ss_so	:out std_logic;
-	ss_rst	:in std_logic := '0'
+	ss_kbidle :out std_logic;
+	ss_rst	:in std_logic := '0';
+	ss_kbrst :in std_logic := '0'
 );
 end MFP;
 
@@ -167,6 +172,7 @@ signal	INTA4_gate	:std_logic;
 signal	rxfull_acked	:std_logic := '0';
 signal	ss_c	:std_logic_vector(2 downto 0);		-- the chain: GPIP, the timers, MFPint, rxfull_acked
 signal	crstn	:std_logic;
+signal	kb_crstn	:std_logic;
 
 component GPIP
 port(
@@ -390,7 +396,14 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic;
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_idle	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end component;
 
@@ -588,7 +601,14 @@ begin
 		
 		clk		=>clk,
 		ce      =>ce,
-		rstn	=>rstn
+		rstn	=>rstn,
+		ss_sh	=>ss_sh,
+		ss_cap	=>ss_cap,
+		ss_com	=>ss_com,
+		ss_si	=>rxfull_acked,
+		ss_so	=>ss_so,
+		ss_idle	=>ss_kbidle,
+		crstn	=>kb_crstn
 	);
 
 	INTU	:MFPint port map(
@@ -683,6 +703,6 @@ begin
 
 	INTA3<='0';
 	INTA1<='0';
-	ss_so<=rxfull_acked;
+	kb_crstn<=not ss_kbrst;
 
 end rtl;

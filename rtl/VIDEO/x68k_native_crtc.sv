@@ -2,6 +2,13 @@ module x68k_native_crtc
 (
 	input               gclk,
 	input               freeze,     // a save state's: the dot clock held, so the raster stands where it is
+	// a save state's chain while frozen (SAVESTATES.md, the ports), on gclk: CRTC_CLEN bits from ss_si,
+	// through the renderer's side (its line and blank synchronisers, its bank) and then an image of the
+	// scan side's counters (the dot's fraction, the raster, the frame's clock count), taken at ss_cap
+	// and put back at ss_com, as those run on pclk; ss_rst resets what the chain carries alone (the
+	// simulation's part reset)
+	input               ss_sh, ss_cap, ss_com, ss_si, ss_rst,
+	output              ss_so,
     input               config_clk, pclk, scan_ready,
     input [3:0]         active_mode,
     output              scan_LRAMSEL,
@@ -116,15 +123,20 @@ module x68k_native_crtc
     endcase
     reg [20:0] dot_acc;
     assign pix_ce = scan_reset_n && dot_acc[20] && !freeze;
+    reg  [83:0] ss_img;         // gclk: dot_acc, line_toggle, line_payload, mister_sync's counters
+    wire [59:0] ms_q;
     always @(posedge pclk or negedge scan_reset_n)
         if (!scan_reset_n) dot_acc <= 0;
+        else if (ss_rst) dot_acc <= 0;
+        else if (ss_com) dot_acc <= ss_img[83:63];
         else if (!freeze) dot_acc <= {1'b0, dot_acc[19:0]} + {1'b0, dot_step};
 
     wire line_event, frame_event;
     wire timing_f1;
     mister_sync #(.PRECOMPUTED_WINDOW(1)) timing (
         .window_config(c_window),
-        .gclk(pclk), .hold(freeze), .rstn(scan_reset_n), .LRAMDAT(LRAMDAT),
+        .gclk(pclk), .hold(freeze), .rstn(scan_reset_n && !ss_rst), .LRAMDAT(LRAMDAT),
+        .ss_ld(ss_com), .ss_d(ss_img[59:0]), .ss_q(ms_q),
         .HMODE(c_HMODE),
         .VMODE(c_VMODE),
         .HRL(c_HRL),
@@ -154,9 +166,6 @@ module x68k_native_crtc
     // boundary and is consumed by the CRTC registers and vidcont.
     (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS", preserve *)
     reg [1:0] field_sync;
-    always @(posedge gclk or negedge render_reset_n)
-        if (!render_reset_n) field_sync <= 2'b00;
-        else field_sync <= {field_sync[0], timing_f1};
 
     assign f1 = field_sync[1];
     assign vid_osc = pix_ce;
@@ -184,6 +193,8 @@ module x68k_native_crtc
     reg [1:0] line_payload;
     always @(posedge pclk or negedge scan_reset_n) begin
         if (!scan_reset_n) begin line_toggle <= 0; line_payload <= 0; end
+        else if (ss_rst) begin line_toggle <= 0; line_payload <= 0; end
+        else if (ss_com) {line_toggle, line_payload} <= ss_img[62:60];
         else if (line_event) begin
             line_toggle <= ~line_toggle;
             line_payload <= {~scan_LRAMSEL, frame_event};
@@ -197,23 +208,38 @@ module x68k_native_crtc
     (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS", preserve *) reg [2:0] line_sync;
     (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS", preserve *) reg [1:0] hb_sync, vb_sync;
     reg line_seen, render_bank;
-    assign HCOMP = render_reset_n && (line_sync[2] != line_seen);
+    assign HCOMP = render_reset_n && !freeze && (line_sync[2] != line_seen);
     assign VPSTART = HCOMP && line_payload[0];
     assign LRAMSEL = render_bank;
     assign render_hblank = hb_sync[1];
     assign render_vblank = vb_sync[1];
+    // the renderer's side stands still through a freeze, so a line or a blank edge on its way across
+    // when the machine stopped goes on from there with it
+    wire [10:0] rs_c = {line_sync, line_seen, render_bank, hb_sync, vb_sync, field_sync};
     always @(posedge gclk or negedge render_reset_n) begin
         if (!render_reset_n) begin
             line_sync <= 0; line_seen <= 0; render_bank <= 1;
-            hb_sync <= 3; vb_sync <= 3;
-        end else begin
+            hb_sync <= 3; vb_sync <= 3; field_sync <= 2'b00;
+        end else if (ss_rst) begin
+            line_sync <= 0; line_seen <= 0; render_bank <= 1;
+            hb_sync <= 3; vb_sync <= 3; field_sync <= 2'b00;
+        end else if (ss_sh) begin
+            {line_sync, line_seen, render_bank, hb_sync, vb_sync, field_sync} <= {rs_c[9:0], ss_si};
+        end else if (!freeze) begin
             line_sync <= {line_sync[1:0], line_toggle};
             hb_sync <= {hb_sync[0], HRTC};
             vb_sync <= {vb_sync[0], VRTC};
+            field_sync <= {field_sync[0], timing_f1};
             if (HCOMP) begin
                 line_seen <= line_sync[2];
                 render_bank <= line_payload[1];
             end
         end
     end
+    // the image: taken while frozen, when the scan side stands still; then a bit a clock after the
+    // renderer's side, ss_img[83] out
+    always @(posedge gclk)
+        if (ss_cap) ss_img <= {dot_acc, line_toggle, line_payload, ms_q};
+        else if (ss_sh) ss_img <= {ss_img[82:0], rs_c[10]};
+    assign ss_so = ss_img[83];
 endmodule

@@ -41,7 +41,18 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	-- a save state's chain while frozen (SAVESTATES.md, the ports): KB_CLEN bits from ss_si to ss_so,
+	-- taken only at rest (ss_idle: no wait, nothing to or from the keyboard, idle or holding a code the
+	-- program hasn't read); ss_cap takes the state's image, ss_com puts it back. crstn resets what the
+	-- chain carries, and PS2IF (the simulation's part reset; '1' in a build)
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_idle	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end KBCONV;
 
@@ -76,11 +87,12 @@ port(
 );
 end component;
 
-component SFTCLK
+component sftclk_ss
 generic(
 	SYS_CLK	:integer	:=20000;
 	OUT_CLK	:integer	:=1600;
-	selWIDTH :integer	:=2
+	selWIDTH :integer	:=2;
+	cbits	:integer	:=5
 );
 port(
 	sel		:in std_logic_vector(selWIDTH-1 downto 0);
@@ -88,9 +100,20 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic
 );
 end component;
+
+function bitsfor(n :integer) return integer is
+variable b :integer;
+begin
+	b:=1;
+	while 2**b < n loop b:=b+1; end loop;
+	return b;
+end function;
 
 component  ktbln_m
 	PORT
@@ -191,7 +214,13 @@ signal	HOST_TX_PENDING	:std_logic;
 signal	AT_REEN		:std_logic;
 signal	END_SET		:std_logic;
 signal	TSR_UE		:std_logic;
+signal	lTXEMP,lTXSTRD	:std_logic;
+signal	KBEN_i		:std_logic;
+signal	rstc		:std_logic;
+signal	ss_wint		:std_logic;		-- the state's image: KS_WINT, else KS_IDLE
+signal	ss_c		:std_logic_vector(3 downto 0);	-- the chain between the processes
 begin
+	rstc<=rstn and crstn;
 --	MONOUT<="00000000" when KBSTATE=KS_IDLE else
 --			"00000001" when KBSTATE=KS_CLRRAM or KBSTATE=KS_CLRRAM1 else
 --			"00000010" when KBSTATE=KS_RESET or KBSTATE=KS_RESET_BAT else
@@ -206,7 +235,7 @@ begin
 	monout<='0' & TBLDAT;
 --	monout<=WRDAT;
 	
-	KBSFT	:sftclk generic map(CLKCYC,SFTCYC,1) port map("1",SFT,clk,ce,rstn);
+	KBSFT	:sftclk_ss generic map(CLKCYC,SFTCYC,1,bitsfor(CLKCYC/SFTCYC)) port map("1",SFT,clk,ce,rstc,ss_sh,ss_si,ss_c(0));
 	
 	KB	:PS2IF port map(
 	DATIN	=>KB_TXDAT,
@@ -227,7 +256,7 @@ begin
 	SFT		=>SFT,
 	clk		=>clk,
 	ce      =>ce,
-	rstn	=>rstn
+	rstn	=>rstc
 	);
 
 	KB_RXED<=KB_RXEDx when KBSELx='0' else '0';
@@ -281,9 +310,10 @@ begin
 	
 	process(clk,rstn)
 	variable iBITSEL	:integer range 0 to 7;
+	variable c	:std_logic_vector(19 downto 0);
 	begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				KBSTATE<=KS_RESET;
 				E0en<='0';
 				E1en<='0';
@@ -301,8 +331,23 @@ begin
 				HOST_TX_PENDING<='0';
 				KBREP<=x"3";
 				KBINT<=x"4";
-				KBEN<='0';
+				KBEN_i<='0';
 				win_pressed<='0';
+			elsif(ss_cap='1')then
+				if(KBSTATE=KS_WINT)then ss_wint<='1'; else ss_wint<='0'; end if;
+			elsif(ss_sh='1')then
+				-- the chain: ss_c(0) into ss_wint, KBDAT(7) out
+				c:=KBDAT & LASTCODE & F0en & KBEN_i & TXEMPb & KBWAIT_CMD & ss_wint;
+				c:=c(18 downto 0) & ss_c(0);
+				KBDAT<=c(19 downto 12);
+				LASTCODE<=c(11 downto 5);
+				F0en<=c(4);
+				KBEN_i<=c(3);
+				TXEMPb<=c(2);
+				KBWAIT_CMD<=c(1);
+				ss_wint<=c(0);
+			elsif(ss_com='1')then
+				if(ss_wint='1')then KBSTATE<=KS_WINT; else KBSTATE<=KS_IDLE; end if;
 			elsif(ce = '1')then
 				KB_WRn<='1';
 				RXDONE<='0';
@@ -345,7 +390,7 @@ begin
 					when KS_IDRD_HB =>
 						if(KB_RXED='1')then
 							WAITSFT<=waitscount;
-							KBEN<='1';
+							KBEN_i<='1';
 							KBSTATE<=KS_LEDS;
 						end if;
 					when KS_LEDS =>
@@ -586,9 +631,11 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				RXRDY<='0';
 				lDATRD<='0';
+			elsif(ss_sh='1')then
+				RXRDY<=ss_c(1);
 			elsif(ce = '1')then
 				lDATRD<=DATRD;
 				if(RXDONE='1')then
@@ -607,6 +654,12 @@ begin
 				UCR<=(others=>'0');
 				RSR<=(others=>'0');
 				TSR<=(others=>'0');
+			elsif(crstn='0')then
+				RSR(0)<='0';		-- the two bits the chain carries; the rest are the program's
+				TSR(5)<='0';
+			elsif(ss_sh='1')then
+				RSR(0)<=ss_c(2);
+				TSR(5)<=RSR(0);
 			elsif(ce = '1')then
 				if(CONTWR='1')then
 					UCR<=DATIN;
@@ -639,12 +692,14 @@ begin
 			'1' when TXSTRD='1' else
 			'0';
 	process(clk,rstn)
-	variable lTXEMP	:std_logic;
-	variable lTXSTRD	:std_logic;
 	begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				TSR_UE<='0';
+			elsif(ss_sh='1')then
+				TSR_UE<=ss_c(3);
+				lTXEMP<=TSR_UE;
+				lTXSTRD<=lTXEMP;
 			elsif(ce = '1')then
 				if(TXEN='0')then
 					TSR_UE<='0';
@@ -653,9 +708,18 @@ begin
 				elsif(TXSTRD='0' and lTXSTRD='1')then
 					TSR_UE<='0';
 				end if;
-				lTXEMP:=TXEMPb;
-				lTXSTRD:=TXSTRD;
+				lTXEMP<=TXEMPb;
+				lTXSTRD<=TXSTRD;
 			end if;
 		end if;
 	end process;
+
+	KBen<=KBEN_i;
+	ss_c(1)<=KBDAT(7);
+	ss_c(2)<=RXRDY;
+	ss_c(3)<=TSR(5);
+	ss_so<=lTXSTRD;
+	ss_idle<='1' when WAITCNT=0 and WAITSFT=0 and HOST_TX_PENDING='0' and E0en='0' and E1en='0' and
+	                  RXDONE='0' and KB_BUSY='0' and
+	                  ((KBSTATE=KS_IDLE and F0en='0') or (KBSTATE=KS_WINT and RXRDY='1')) else '0';
 end MAIN;

@@ -167,6 +167,15 @@ port(
 	vidclk		:in std_logic;
 	vid_ce      :in std_logic := '1';
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: the 15 kHz line counter stands still
+	-- a save state's chain while frozen (SAVESTATES.md, the ports): VID_CLEN bits from ss_si to ss_so,
+	-- the line's position, the raster and its interrupt, the fast clear's requests and outputs, the
+	-- vertical enables. ss_idle: the line's fetch over and none asked for, below the picture (vertical
+	-- blank, vaddr past 0), no fast clear waiting in the 1024-dot mode; there the rest of vidcont is
+	-- reloaded from the CRTC's registers before anything drawn uses it, so the chain carries only this
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_idle	:out std_logic;
 	rstn	:in std_logic
 );
 end vidcont;
@@ -418,6 +427,8 @@ signal lbwdat_legacy :std_logic_vector(15 downto 0);
 signal lbwdat_ref    :std_logic_vector(15 downto 0);
 
 
+
+signal	g0_clr,g1_clr,g2_clr,g3_clr	:std_logic;
 
 signal hvbgn_px_u   :unsigned(9 downto 0);
 signal bg_hstart_u  :unsigned(9 downto 0);
@@ -935,6 +946,7 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 
 	process(vidclk)
 	variable hvwidth	:std_logic_vector(10 downto 0);
+	variable c	:std_logic_vector(49 downto 0);
 	begin
 		if rising_edge(vidclk) then
 			if(rstn='0')then
@@ -971,6 +983,25 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 				gclrbgnrq<='0';
 				gclrendrq<='0';
 				gclr_interlace_second<='0';
+			elsif(ss_sh='1')then
+				-- the chain, a bit a clock: ss_si into lvviden, haddr(9) out
+				c:=haddr & vaddr & raster & rintline_prev & rint_reg & gclrbgnrq & gclrendrq &
+				   g0_clr & g1_clr & g2_clr & g3_clr & vviden & vviden_int & lvviden;
+				c:=c(48 downto 0) & ss_si;
+				haddr<=c(49 downto 40);
+				vaddr<=c(39 downto 30);
+				raster<=c(29 downto 20);
+				rintline_prev<=c(19 downto 10);
+				rint_reg<=c(9);
+				gclrbgnrq<=c(8);
+				gclrendrq<=c(7);
+				g0_clr<=c(6);
+				g1_clr<=c(5);
+				g2_clr<=c(4);
+				g3_clr<=c(3);
+				vviden<=c(2);
+				vviden_int<=c(1);
+				lvviden<=c(0);
 			elsif (vid_ce = '1') then
 				lbwr<='0';
 				if(gclrbgn='1' and gclrbusyb='0')then
@@ -1013,10 +1044,10 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 						gclrrast<=raster;
 						gclr_interlace_second<='0';
 					end if;
-					g0_clear<=	gclrsel(0) and (gclrbusyb or gclrbgnrq);
-					g1_clear<=	gclrsel(1) and (gclrbusyb or gclrbgnrq);
-					g2_clear<=	gclrsel(2) and (gclrbusyb or gclrbgnrq);
-					g3_clear<=	gclrsel(3) and (gclrbusyb or gclrbgnrq);
+					g0_clr<=	gclrsel(0) and (gclrbusyb or gclrbgnrq);
+					g1_clr<=	gclrsel(1) and (gclrbusyb or gclrbgnrq);
+					g2_clr<=	gclrsel(2) and (gclrbusyb or gclrbgnrq);
+					g3_clr<=	gclrsel(3) and (gclrbusyb or gclrbgnrq);
 					nxt_trd<=	ten;
 					nxt_g0rd<=	g0en and (not (gclrsel(0) and (gclrbusyb or gclrbgnrq)));
 					nxt_g1rd<=	g1en and (not (gclrsel(1) and (gclrbusyb or gclrbgnrq)));
@@ -1071,10 +1102,10 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 					end if;
                                         if (vblank = '0') then
                                                 vaddr<=vaddr+"0000000001";
-						g0_clear<=	gclrsel(0) and gclrbusyb;
-						g1_clear<=	gclrsel(1) and gclrbusyb;
-						g2_clear<=	gclrsel(2) and gclrbusyb;
-						g3_clear<=	gclrsel(3) and gclrbusyb;
+						g0_clr<=	gclrsel(0) and gclrbusyb;
+						g1_clr<=	gclrsel(1) and gclrbusyb;
+						g2_clr<=	gclrsel(2) and gclrbusyb;
+						g3_clr<=	gclrsel(3) and gclrbusyb;
 						nxt_trd<=	ten;
 						nxt_g0rd<=	g0en and (not (gclrsel(0) and gclrbusyb));
 						nxt_g1rd<=	g1en and (not (gclrsel(1) and gclrbusyb));
@@ -1087,10 +1118,10 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 						nxt_g2rd<=	g2en and (not (gclrsel(2) and gclrbusyb));
 						nxt_g3rd<=	g3en and (not (gclrsel(3) and gclrbusyb));
 					else
-						g0_clear<=	'0';
-						g1_clear<=	'0';
-						g2_clear<=	'0';
-						g3_clear<=	'0';
+						g0_clr<=	'0';
+						g1_clr<=	'0';
+						g2_clr<=	'0';
+						g3_clr<=	'0';
 						nxt_trd<=	'0';
 						nxt_g0rd<=	'0';
 						nxt_g1rd<=	'0';
@@ -1152,6 +1183,17 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 	end process;
 	
 	vlineno<=vaddr;
+
+	g0_clear<=g0_clr;
+	g1_clear<=g1_clr;
+	g2_clear<=g2_clr;
+	g3_clear<=g3_clr;
+	ss_so<=haddr(9);
+	-- hadly2 at the end too: the line buffer's last write (lbwr) two clocks behind
+	ss_idle<='1' when haddr="1111111111" and hadly2="1111111111" and
+	                  nxt_trd='0' and nxt_g0rd='0' and nxt_g1rd='0' and nxt_g2rd='0' and nxt_g3rd='0' and
+	                  cur_trd='0' and cur_g0rd='0' and cur_g1rd='0' and cur_g2rd='0' and cur_g3rd='0' and
+	                  vblank='1' and vaddr/="0000000000" and (memres='0' or gclrbgnrq='0') else '0';
 
 	rastnum<=raster;
 	rint<=rint_reg;
