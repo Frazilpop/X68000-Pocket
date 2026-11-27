@@ -58,7 +58,8 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_own	:in std_logic := '0'	-- a save state's engine owns the CPU's bus: its acknowledge isn't the machine's
 );
 end INTcont;
 architecture rtl of INTcont is
@@ -94,7 +95,7 @@ begin
 			if(rstn='0')then
 				arm<='0';
 				armfetch<='0';
-			elsif(ce='1')then
+			elsif(ce='1' and ss_own='0')then
 				if(rw='1' and fc="111")then
 					arm<='1';
 				elsif(arm='1' and vfetch='1')then

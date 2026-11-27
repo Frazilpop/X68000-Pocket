@@ -229,7 +229,7 @@ port(
 	ss_settle   :in std_logic := '0';	-- memcont: write buffer out, read caches empty, the SDRAM held idle
 	ss_settled  :out std_logic;
 	-- the simulation's: parts reset alone, so a fork's loaded run shows what each holds (0 vidcont, 1 the
-	-- sprite engine, 2 the VRAM ports, 3 the DMAC, 4 the MFP, 5 the raster copy); tied off in a build
+	-- sprite engine, 2 the VRAM ports, 3 the DMAC, 4 what the MFP's chain carries, 5 the raster copy); tied off in a build
 	ss_prst     :in std_logic_vector(7 downto 0) := (others=>'0');
 	-- the parts' ports, while frozen: a chain through their registers (ss_clen bits from ss_si to ss_so;
 	-- ss_cap takes the images of what isn't bits, ss_com puts them back) and words by address
@@ -268,6 +268,10 @@ signal scan_rstn, render_rstn, scan_lsel :std_logic;
 signal render_hb, render_vb :std_logic;
 signal ss_pen_dma, ss_pwr_dma :std_logic;
 signal ss_pq_dma :std_logic_vector(15 downto 0);
+-- the chain: ss_si, the DMAC, the MFP, ss_so
+signal ss_so_dma :std_logic;
+signal ss_clen_dma :std_logic_vector(10 downto 0);
+constant MFP_CLEN :integer := 143;
 signal scan_video_mode :std_logic_vector(1 downto 0);
 signal pixel_ce_pipe :std_logic_vector(1 downto 0);
 signal pixel_sync_pipe :std_logic_vector(6 downto 0);
@@ -1306,7 +1310,8 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_own	:in std_logic := '0'
 );
 end component;
 
@@ -2420,7 +2425,11 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0'
 );
 end component;
 
@@ -3069,7 +3078,8 @@ begin
 
 		clk		=>sysclk,
 		ce      =>sys_ce,
-		rstn	=>srstn
+		rstn	=>srstn,
+		ss_own	=>ss_own
 	);
 	
 	DMA	:DMA63450 generic map(HAS_CH1=>HAS_SASI) port map(
@@ -3133,8 +3143,8 @@ begin
 		ss_cap	=>ss_cap,
 		ss_com	=>ss_com,
 		ss_si	=>ss_si,
-		ss_so	=>ss_so,
-		ss_clen	=>ss_clen,
+		ss_so	=>ss_so_dma,
+		ss_clen	=>ss_clen_dma,
 		ss_pen	=>ss_pen_dma,
 		ss_pa	=>ss_pa(4 downto 0),
 		ss_pwr	=>ss_pwr_dma,
@@ -4569,8 +4579,13 @@ begin
 			
 		clk		=>sysclk,
 		ce      =>sys_ce,
-		rstn	=>srstn and not ss_prst(4)
+		rstn	=>srstn,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_so_dma,
+		ss_so	=>ss_so,
+		ss_rst	=>ss_prst(4)
 	);
+	ss_clen<=ss_clen_dma + MFP_CLEN;
 	
 	scc_u	:scc generic map(
 		CLKCYC	=>SCFREQ

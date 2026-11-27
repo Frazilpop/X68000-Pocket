@@ -44,7 +44,12 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	-- a save state's chain while frozen (SAVESTATES.md, the ports); crstn resets what it carries alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end MFPtimer;
 
@@ -66,9 +71,12 @@ signal	TBDR	:std_logic_vector(7 downto 0);
 signal	TCDR	:std_logic_vector(7 downto 0);
 signal	TDDR	:std_logic_vector(7 downto 0);
 
+signal	ss_c	:std_logic_vector(2 downto 0);	-- the chain: ss_si, TA, TB, TC, TD, ss_so
+
 component MFPtimerS
 generic(
-	SCFREQ		:integer	:=20000		--kHz
+	SCFREQ		:integer	:=20000;		--kHz
+	SS_PULSE	:integer	:=2
 );
 port(
 	mode	:in std_logic_vector(3 downto 0);
@@ -80,7 +88,11 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end component;
 
@@ -108,10 +120,12 @@ begin
 		end if;
 	end process;
 
-	TA	:MFPtimerS generic map(SCFREQ) port map(modeA,wdat,TADR,TADRWR,TAI,INTAb,clk,ce,rstn);
-	TB	:MFPtimerS generic map(SCFREQ) port map(modeB,wdat,TBDR,TBDRWR,TBI,INTBb,clk,ce,rstn);
-	TC	:MFPtimerS generic map(SCFREQ) port map(modeC,wdat,TCDR,TCDRWR,'0',INTCb,clk,ce,rstn);
-	TD	:MFPtimerS generic map(SCFREQ) port map(modeD,wdat,TDDR,TDDRWR,'0',INTDb,clk,ce,rstn);
+	-- the chain carries timer A's TI edge and pulse state (its TI is the vertical blank), timer B's pulse
+	-- mode's last value (its TI is tied low), and neither for C and D, which have no pulse mode
+	TA	:MFPtimerS generic map(SCFREQ,2) port map(modeA,wdat,TADR,TADRWR,TAI,INTAb,clk,ce,rstn,ss_sh,ss_si,ss_c(0),crstn);
+	TB	:MFPtimerS generic map(SCFREQ,1) port map(modeB,wdat,TBDR,TBDRWR,TBI,INTBb,clk,ce,rstn,ss_sh,ss_c(0),ss_c(1),crstn);
+	TC	:MFPtimerS generic map(SCFREQ,0) port map(modeC,wdat,TCDR,TCDRWR,'0',INTCb,clk,ce,rstn,ss_sh,ss_c(1),ss_c(2),crstn);
+	TD	:MFPtimerS generic map(SCFREQ,0) port map(modeD,wdat,TDDR,TDDRWR,'0',INTDb,clk,ce,rstn,ss_sh,ss_c(2),ss_so,crstn);
 
 	process(clk,rstn)begin
 		if rising_edge(clk) then

@@ -1104,7 +1104,9 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 					cur_g3rd<=nxt_g3rd;
 					ramsel<=lsel; --not ramsel;
 				else
-					if(haddr<"1111111111")then
+					if(ss_frz='1')then
+						-- a save state's freeze: the line's fetch stands where it is
+					elsif(haddr<"1111111111")then
 						if unsigned(hvend) > unsigned(hvbgn) then							
 							hvwidth:=(hvend-hvbgn) & "111";
 						else

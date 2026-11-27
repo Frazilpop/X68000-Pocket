@@ -73,7 +73,14 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	-- a save state's chain while frozen (SAVESTATES.md, the ports): GPIP, the timers, the interrupts and
+	-- rxfull_acked, MFP_CLEN bits from ss_si to ss_so; the registers the program writes go back by its
+	-- writes. ss_rst resets what the chain carries alone (the simulation's part reset)
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0'
 );
 end MFP;
 
@@ -158,6 +165,8 @@ signal	INTA1	:std_logic;
 signal	INTA0	:std_logic;
 signal	INTA4_gate	:std_logic;
 signal	rxfull_acked	:std_logic := '0';
+signal	ss_c	:std_logic_vector(2 downto 0);		-- the chain: GPIP, the timers, MFPint, rxfull_acked
+signal	crstn	:std_logic;
 
 component GPIP
 port(
@@ -209,7 +218,11 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic;
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end component;
 
@@ -255,7 +268,11 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic;
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end component;
 
@@ -326,7 +343,11 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic;
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end component;
 
@@ -481,7 +502,11 @@ begin
 
 		clk		=>clk,
 		ce      =>ce,
-		rstn	=>rstn
+		rstn	=>rstn,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_si,
+		ss_so	=>ss_c(0),
+		crstn	=>crstn
 	);
 	
 	TIMERU	:MFPtimer generic map(SCFREQ) port map(
@@ -522,7 +547,11 @@ begin
 
 		clk		=>clk,
 		ce      =>ce,
-		rstn	=>rstn
+		rstn	=>rstn,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_c(0),
+		ss_so	=>ss_c(1),
+		crstn	=>crstn
 	);
 	
 	KB	:KBCONV generic map(SCFREQ,400) port map(
@@ -627,14 +656,21 @@ begin
 			
 		clk		=>clk,
 		ce      =>ce,
-		rstn	=>rstn
+		rstn	=>rstn,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_c(1),
+		ss_so	=>ss_c(2),
+		crstn	=>crstn
 	);
 
 	INTA4_gate <= INTA4 and not rxfull_acked;
+	crstn<=not ss_rst;
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				rxfull_acked<='0';
+			elsif(ss_sh='1')then
+				rxfull_acked<=ss_c(2);
 			elsif(ce='1')then
 				if(INTA4='0')then
 					rxfull_acked<='0';
@@ -647,5 +683,6 @@ begin
 
 	INTA3<='0';
 	INTA1<='0';
+	ss_so<=rxfull_acked;
 
 end rtl;

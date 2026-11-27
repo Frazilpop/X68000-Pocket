@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #if VM_TRACE
@@ -82,6 +83,8 @@ static struct {
                                    // let-go waits for the 68000's E clock, a turn every 40; so the freeze lasts longer in
                                    // the saving run with every phase the same, and what keeps time through it shows
     int fork_reset = 0;            // --fork-reset MASK: the loaded run resets these parts alone first (X68K_top's ss_prst)
+    std::vector<int> fork_also;    // --fork-also M,M: loaded runs with these masks first, one at a time from the same frozen
+                                   // point, each into OUT/fork_MM/ and run to the end before the next; then the fork as above
 } opt;
 
 static double sim_us() { return now_fs * 1e-9; }
@@ -517,7 +520,13 @@ startup:
     for (;;) co_await clocks(1000000);
 }
 
+// --fork-hold: the saving run's APF stands still for the hold's clocks of 74.25 MHz, from a clock with no strobe
+// up, so its polling loop is in the same place at both runs' let-go (it polls every 260 clocks, which the hold's
+// 249,920 a period isn't a multiple of: a command the core raises after the let-go was taken up a few clocks apart)
+static long apf_skip;
+static bool apf_skipping;
 static inline void apf_tick() {
+    if (apf_skip > 0 && (apf_skipping || (!t->bridge_rd && !t->bridge_wr))) { apf_skipping = true; if (--apf_skip == 0) apf_skipping = false; return; }
     if (apf_wait > 0 && --apf_wait == 0) { auto h = apf_h; apf_h = nullptr; h.resume(); }
 }
 #else
@@ -663,7 +672,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)");
     exit(2);
 }
 
@@ -676,10 +685,11 @@ static void usage() {
 #ifdef SIM_PORT
 static int fork_phase;             // 0 waiting for F, 1 asked, 2 child: load asked, 3 the go asked, 4 done
 static bool fork_child;
+static std::string fork_dir = "/fork";
 static uint64_t fork_c40;
 static int fork_pipe[2] = {-1, -1};  // the loaded run's let-go, in clocks after the fork, to the saving run
 static uint64_t fork_go_at, fork_child_lg;
-static const uint64_t FORK_PERIOD = 134680;
+static const uint64_t FORK_PERIOD = 134680, FORK_PERIOD_74 = 249920;   // the same time in clocks of 40 and 74.25 MHz
 static uint64_t fork_target;         // the saving run's let-go, held (t_ss_hold) until a clock or so before it
 static void reopen(FILE *&f, const std::string &path, const char *mode) { if (f) { fclose(f); f = fopen(path.c_str(), mode); } }
 static void fork_tick() {
@@ -695,12 +705,32 @@ static void fork_tick() {
             printf("state: frozen at %.1f us, %llu clocks after the ask\n", sim_us(), (unsigned long long)(c40 - fork_c40));
             fflush(stdout);
             for (FILE *f : {frames_f, trace_f, snd_log_f, fm_f, pcm_f, wav_f, io_log_f, apf_log_f}) if (f) fflush(f);
-            if (pipe(fork_pipe) != 0) { perror("pipe"); exit(2); }
-            pid_t pid = fork();
-            if (pid < 0) { perror("fork"); exit(2); }
-            fork_child = pid == 0;
+            // --fork-also: each extra loaded run to its end, one at a time, the run that saved waiting frozen
+            for (size_t k = 0; k < opt.fork_also.size() && !fork_child; k++) {
+                if (pipe(fork_pipe) != 0) { perror("pipe"); exit(2); }
+                pid_t pid = fork();
+                if (pid < 0) { perror("fork"); exit(2); }
+                if (pid == 0) {
+                    fork_child = true;
+                    char d[16]; snprintf(d, sizeof d, "/fork_%02x", opt.fork_also[k]);
+                    fork_dir = d;
+                    opt.fork_reset = opt.fork_also[k];
+                } else {
+                    int ws; waitpid(pid, &ws, 0);
+                    uint64_t lg = 0;
+                    if (read(fork_pipe[0], &lg, sizeof lg) == sizeof lg) printf("state: loaded run %02x let go %llu clocks after the fork\n", opt.fork_also[k], (unsigned long long)lg);
+                    else printf("state: loaded run %02x never let go\n", opt.fork_also[k]);
+                    close(fork_pipe[0]); close(fork_pipe[1]); fflush(stdout);
+                }
+            }
+            if (!fork_child) {
+                if (pipe(fork_pipe) != 0) { perror("pipe"); exit(2); }
+                pid_t pid = fork();
+                if (pid < 0) { perror("fork"); exit(2); }
+                fork_child = pid == 0;
+            }
             if (fork_child) {
-                opt.out += "/fork";
+                opt.out += fork_dir;
                 mkdir(opt.out.c_str(), 0755);
                 reopen(frames_f, opt.out + "/frames.txt", "w");
                 reopen(snd_log_f, opt.out + "/sound_writes.txt", "w");
@@ -742,6 +772,7 @@ static void fork_tick() {
                 fork_target = lg + (uint64_t)opt.fork_hold * FORK_PERIOD;
                 fork_go_at = fork_target > 1500 + (c40 - fork_c40) ? fork_target - 1500 : c40 - fork_c40;
                 t->t_ss_hold = 1;
+                apf_skip = (long)opt.fork_hold * FORK_PERIOD_74;
                 printf("state: the loaded run let go %llu clocks after the fork; this one lets go at %llu\n", (unsigned long long)lg, (unsigned long long)fork_target);
             }
         }
@@ -814,6 +845,7 @@ int main(int argc, char **argv) {
         else if (a == "--fork-delay") opt.fork_delay = atoi(next());
         else if (a == "--fork-hold") opt.fork_hold = atoi(next());
         else if (a == "--fork-reset") opt.fork_reset = strtol(next(), nullptr, 16);
+        else if (a == "--fork-also") { std::string v = next(); size_t q = 0; while (q < v.size()) { opt.fork_also.push_back(strtol(v.c_str() + q, nullptr, 16)); q = v.find(',', q); if (q == std::string::npos) break; q++; } }
 #if VM_TRACE
         else if (a == "--vcd") { vcd_path = next(); vcd_from = atof(next()); vcd_to = atof(next()); Verilated::traceEverOn(true); }
 #endif

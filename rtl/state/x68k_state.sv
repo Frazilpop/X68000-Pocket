@@ -177,7 +177,8 @@ module x68k_state (
     reg  [1:0]  pph;                    // a word's phase
     reg  [15:0] sacc, lacc;
     reg  [10:0] clen_r;
-    assign p_sh = (pp_st == PP_SHOUT || (pp_st == PP_SHIN && pph == 2'd2)) && pc[10:0] < clen_r && !pc[11];
+    // a control's load (p_skip) runs the same clocks with nothing shifted, put back or written
+    assign p_sh = (pp_st == PP_SHOUT || (pp_st == PP_SHIN && pph == 2'd2 && !pp_skip)) && pc[10:0] < clen_r && !pc[11];
     assign p_si = pp_load ? lacc[15] : p_so;
 
     // ------------------------------------------------------------------ the engine
@@ -367,7 +368,7 @@ module x68k_state (
             // then out of it, to this page's code
             if (rcnt != 9'h1FF) rcnt <= rcnt + 9'd1;
             if (rcnt == 9'd255) held <= 1'b1;
-            if (held && ss_go) begin pp_go <= !pp_skip; pp_load <= 1'b1; held <= 1'b0; lgo <= 1'b1; end
+            if (held && ss_go) begin pp_go <= 1'b1; pp_load <= 1'b1; held <= 1'b0; lgo <= 1'b1; end
             if (lgo && !pp_go && pp_st == PP_IDLE) begin
                 cpu_rst <= 1'b0; lgo <= 1'b0; release_r <= 1'b1; parked <= 1'b1;
             end
@@ -413,7 +414,7 @@ module x68k_state (
                 pc <= pc + 12'd1;
                 if (pc[3:0] == 4'hF) begin lacc <= rq; ra <= 8'd66 + {1'b0, pc[10:4]}; end
                 else lacc <= {lacc[14:0], 1'b0};
-                if (pc[10:0] + 11'd1 >= clen_r) begin p_com <= 1'b1; pp_st <= PP_COM; end
+                if (pc[10:0] + 11'd1 >= clen_r) begin p_com <= !pp_skip; pp_st <= PP_COM; end
             end
         end
         PP_COM: begin
@@ -427,7 +428,7 @@ module x68k_state (
         end
 `ifdef SS_SCRAMBLE
         PP_JUNK: begin
-            p_en <= 1'b1; p_a <= pc[7:0]; p_d <= junk[15:0]; p_wr <= 1'b1; pc <= pc + 12'd1;
+            p_en <= 1'b1; p_a <= pc[7:0]; p_d <= junk[15:0]; p_wr <= !pp_skip; pc <= pc + 12'd1;
             if (pc[7:0] + 8'd1 == P_WORDS) begin pc <= '0; pp_st <= PP_WIN; end
         end
 `endif
@@ -436,7 +437,7 @@ module x68k_state (
             pph <= pph + 2'd1;
             if (pph == 2'd0) ra <= 8'd128 + pc[7:0];
             if (pph == 2'd2) begin
-                p_en <= 1'b1; p_a <= pc[7:0]; p_d <= rq; p_wr <= 1'b1; pph <= 2'd0; pc <= pc + 12'd1;
+                p_en <= 1'b1; p_a <= pc[7:0]; p_d <= rq; p_wr <= !pp_skip; pph <= 2'd0; pc <= pc + 12'd1;
                 if (pc[7:0] + 8'd1 == P_WORDS) pp_st <= PP_IDLE;
             end
         end

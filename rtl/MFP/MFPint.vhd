@@ -70,7 +70,12 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	-- a save state's chain while frozen (SAVESTATES.md, the ports); crstn resets what it carries alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end MFPint;
 
@@ -87,7 +92,12 @@ signal	INTx	:std_logic_vector(3 downto 0);
 signal	INTxl	:std_logic_vector(3 downto 0);
 signal	INTb	:std_logic;
 signal	e_lnn	:std_logic_vector(15 downto 0);
+signal	INT_i	:std_logic;
+signal	rstc	:std_logic;
 begin
+	-- the chain: ss_si into IPR's bottom, IPR, ISR, INTxl, INT out; IER, IMR and VR are the program's,
+	-- which a load writes back
+	rstc<=rstn and crstn;
 	INTn<=INTA7 & INTA6 & INTA5 & INTA4 & INTA3 & INTA2 & INTA1 & INTA0 & INTB7 & INTB6 & INTB5 & INTB4 & INTB3 & INTB2 & INTB1 & INTB0;
 	e_lnn<=e_lnA7 & e_lnA6 & e_lnA5 & e_lnA4 & e_lnA3 & e_lnA2 & e_lnA1 & e_lnA0 & e_lnB7 & e_lnB6 & e_lnB5 & e_lnB4 & e_lnB3 & e_lnB2 & e_lnB1 & e_lnB0;
 	
@@ -110,8 +120,10 @@ begin
 	variable iivack	:integer range 0 to 15;
 	begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				IPR<=(others=>'0');
+			elsif(ss_sh='1')then
+				IPR<=IPR(14 downto 0) & ss_si;
 			elsif(ce = '1')then
 				for i in 0 to 15 loop
 					if(IER(i)='0')then
@@ -138,8 +150,10 @@ begin
 	variable iivack	:integer range 0 to 15;
 	begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				ISR<=(others=>'0');
+			elsif(ss_sh='1')then
+				ISR<=ISR(14 downto 0) & IPR(15);
 			elsif(ce = '1')then
 				if(AEOI='1')then
 					ISR<=(others=>'0');
@@ -199,11 +213,14 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				INTxl<=(others=>'0');
-				INT<='0';
+				INT_i<='0';
+			elsif(ss_sh='1')then
+				INTxl<=INTxl(2 downto 0) & ISR(15);
+				INT_i<=INTxl(3);
 			elsif(ce = '1')then
-				INT<=INTb;
+				INT_i<=INTb;
 				if(INTb='1')then
 					INTxl<=INTx;
 				end if;
@@ -233,5 +250,7 @@ begin
 			'1' when VRRD='1' else
 			'0';
 	IVECT<=VECT & INTxl;
+	INT<=INT_i;
+	ss_so<=INT_i;
 
 end rtl;

@@ -633,7 +633,7 @@ reg   [25:0] strobe_t = 26'd0;               // clocks left of the second since 
 always @(posedge clk40) begin
     if (machine_rst) strobe_t <= 26'd0;
     else if (str_a | str_b) strobe_t <= 26'd40000000;
-    else if (strobe_t != 26'd0) strobe_t <= strobe_t - 26'd1;
+    else if (strobe_t != 26'd0 && !ss_freeze) strobe_t <= strobe_t - 26'd1;
 end
 wire  strobed = strobe_t != 26'd0;
 wire [1:0] pad_kind = (pad_type == 3'd0) ? (strobed ? 2'd1 : 2'd0) :
@@ -789,8 +789,8 @@ localparam [27:0] FD_SWAP_ON    = 28'd200000000; // 5 s, whatever the motor
 localparam [26:0] FD_EJ_AFTER   = 27'd4000000;   // 0.1 s after the program's last eject
 localparam [26:0] FD_EJ_NONE    = 27'd80000000;  // 2 s: no eject to wait for
 
-wire        menu0    = ldr_done & drv_q_v[0] & (drv0 != drv0_m | fd_back[0]) & fd_can_swap;
-wire        menu1    = ldr_done & drv_q_v[1] & (drv1 != drv1_m | fd_back[1]) & fd_can_swap;
+wire        menu0    = ldr_done & drv_q_v[0] & (drv0 != drv0_m | fd_back[0]) & fd_can_swap & ~ss_freeze;
+wire        menu1    = ldr_done & drv_q_v[1] & (drv1 != drv1_m | fd_back[1]) & fd_can_swap & ~ss_freeze;
 wire        menu_pend = drv0 != drv0_m | drv1 != drv1_m | (|fd_back);
 wire [1:0]  fd_empty = fd_ejected & {mnt1 == 24'd0, mnt0 == 24'd0};
 // the swap's file: from fd_next round the set's order, the first neither drive holds
@@ -848,8 +848,9 @@ always @(posedge clk40) begin
     touch0 <= tch0;
     touch1 <= tch1;
     if (drv_q_v != 2'b11 && (drv0 != 3'd0 || drv1 != 3'd1)) pre_off <= 1'b1;
-    if (mnt0 != 24'd0) mnt0 <= mnt0 - 24'd1;
-    if (mnt1 != 24'd0) mnt1 <= mnt1 - 24'd1;
+    // a save state's freeze holds every timer here: the machine sees no time pass
+    if (mnt0 != 24'd0 && !ss_freeze) mnt0 <= mnt0 - 24'd1;
+    if (mnt1 != 24'd0 && !ss_freeze) mnt1 <= mnt1 - 24'd1;
     next_v = fd_next;
 
     // the first mount, as the machine starts
@@ -893,14 +894,17 @@ always @(posedge clk40) begin
     end
 
     // the swap's, drive 1 first if both are empty
-    if (!fd_swap_ok || fd_motor) fd_wait <= 26'd0;
+    if (ss_freeze) ;
+    else if (!fd_swap_ok || fd_motor) fd_wait <= 26'd0;
     else if (fd_wait != FD_SWAP_AFTER) fd_wait <= fd_wait + 26'd1;
-    if (!fd_swap_ok) fd_wait_on <= 28'd0;
+    if (ss_freeze) ;
+    else if (!fd_swap_ok) fd_wait_on <= 28'd0;
     else if (fd_wait_on != FD_SWAP_ON) fd_wait_on <= fd_wait_on + 28'd1;
-    if (|fd_eject_cmd) fd_since_ej <= 27'd0;
+    if (ss_freeze) ;
+    else if (|fd_eject_cmd) fd_since_ej <= 27'd0;
     else if (fd_since_ej != FD_EJ_NONE) fd_since_ej <= fd_since_ej + 27'd1;
     fd_on_now = fd_wait_on == FD_SWAP_ON && (fd_since_ej == FD_EJ_AFTER || fd_since_ej == FD_EJ_NONE);
-    if (fd_swap_ok && (fd_wait == FD_SWAP_AFTER || fd_on_now)) begin
+    if (fd_swap_ok && !ss_freeze && (fd_wait == FD_SWAP_AFTER || fd_on_now)) begin
         fd_wait    <= 26'd0;
         fd_wait_on <= 28'd0;
         if (fd_empty[1]) begin
@@ -932,7 +936,8 @@ always @(posedge clk40) begin
     end
 
     fd_sync <= 2'b00;
-    if (!fd_dirty || !fd_quiet_now) fd_quiet <= 22'd0;
+    if (ss_freeze) ;
+    else if (!fd_dirty || !fd_quiet_now) fd_quiet <= 22'd0;
     else if (fd_quiet != FD_SYNC_AFTER) fd_quiet <= fd_quiet + 22'd1;
     else begin
         fd_quiet <= 22'd0;

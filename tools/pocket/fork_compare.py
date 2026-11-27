@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A save-state fork's two runs side by side (the harness's --state-fork).
 
-    python3 -I tools/pocket/fork_compare.py OUT
+    python3 -I tools/pocket/fork_compare.py OUT [fork_MM]
 
-OUT is the run's --out: OUT/ is the run that saved going on, OUT/fork/ the loaded run. For each record
-both write from the let-go (the bus trace, each access's clock, the frames, the ADPCM bytes, the sound
+OUT is the run's --out: OUT/ is the run that saved going on, OUT/fork/ the loaded run, or OUT/fork_MM/
+one of --fork-also's. For each record both write from the let-go (the bus trace, each access's clock, the frames, the ADPCM bytes, the sound
 chips' writes) it prints how many each holds, how many are the same from the start, and the first that
 differ. Times in the sound files are taken from each run's let-go, so a saving run held longer
 (--fork-delay) compares too.
@@ -68,9 +68,9 @@ def compare(name, a, b, show=3):
 
 def main():
     out = sys.argv[1]
-    kid = os.path.join(out, 'fork')
-    p_us, frame = letgo(os.path.join(out, 'stdout.txt') if os.path.exists(os.path.join(out, 'stdout.txt'))
-                        else os.path.join(out, 'log'))
+    kid = os.path.join(out, sys.argv[2] if len(sys.argv) > 2 else 'fork')
+    logs = [os.path.join(out, n) for n in ('stdout.txt', 'log', 'run.log')]
+    p_us, frame = letgo(next((l for l in logs if os.path.exists(l)), logs[1]))
     c_us, _ = letgo(os.path.join(kid, 'log'))
     if p_us is None or c_us is None:
         print('no let-go in one of the logs')

@@ -52,12 +52,21 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	rstn	:in std_logic
+	rstn	:in std_logic;
+	-- a save state's chain while frozen (SAVESTATES.md, the ports); crstn resets what it carries alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	crstn	:in std_logic := '1'
 );
 end GPIP;
 architecture rtl of GPIP is
 signal	GPI,sGPI,lGPI,GPO,GPD,GPR,GPE	:std_logic_vector(7 downto 0);
+signal	rstc	:std_logic;
 begin
+	-- the chain: ss_si into sGPI's bottom, sGPI, lGPI, GPR, ss_so its top; GPO, GPD and GPE are the
+	-- program's, which a load writes back
+	rstc<=rstn and crstn;
 	process(clk,rstn)begin
 		if rising_edge(clk) then
 			if(rstn='0')then
@@ -81,9 +90,12 @@ begin
 	GPI<=GPIPI7 & GPIPI6 & GPIPI5 & GPIPI4 & GPIPI3 & GPIPI2 & GPIPI1 & GPIPI0;
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				sGPI<=(others=>'0');
 				lGPI<=(others=>'0');
+			elsif(ss_sh='1')then
+				sGPI<=sGPI(6 downto 0) & ss_si;
+				lGPI<=lGPI(6 downto 0) & sGPI(7);
 			elsif(ce = '1')then
 				lGPI<=sGPI;
 				for i in 0 to 7 loop
@@ -99,8 +111,10 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstc='0')then
 				GPR<=(others=>'0');
+			elsif(ss_sh='1')then
+				GPR<=GPR(6 downto 0) & lGPI(7);
 			elsif(ce = '1')then
 				for i in 0 to 7 loop
 					if(sGPI(i)/=lGPI(i))then
@@ -143,6 +157,7 @@ begin
 	GPIPR2<=GPR(2);
 	GPIPR1<=GPR(1);
 	GPIPR0<=GPR(0);
+	ss_so<=GPR(7);
 	
 	rdat<=	sGPI	when GPIR='1' else
 			GPE		when GPIER='1' else
