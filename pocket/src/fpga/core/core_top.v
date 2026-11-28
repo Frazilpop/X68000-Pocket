@@ -244,7 +244,7 @@ input   wire    [15:0]  cont4_trig
     // the simulation's hold on the save-state engine, until the Pocket's bridge side is in
     , input  wire           t_ss_save, t_ss_load, t_ss_go
     , output wire    [1:0]  t_ss_status
-    , input  wire   [15:0]  t_ss_prst         // parts reset alone, in a fork's loaded run
+    , input  wire   [23:0]  t_ss_prst         // parts reset alone, in a fork's loaded run
     , input  wire           t_ss_hold         // the let-go held, in a fork's saving run
 `endif
 
@@ -629,10 +629,18 @@ synch_3 #(.WIDTH(16)) s_k2 (.i(cont2_key[15:0]), .o(k2), .clk(clk40), .rise(), .
 
 wire  machine_rst = ~pll_locked_40 | ~reset_n_40 | host_rst;
 wire  str_a, str_b;
+// The shell's part of the save state's chain, after pocket_kbd's: whether a strobe came in the last
+// second (strobe_t is set back to a full second on a load: the program strobes again long before it
+// runs out) and the rapid shot's phases. While the chain shifts the PPI's port C moves with it, so
+// the strobe is heeded only outside the freeze.
+wire  shl_sh, shl_cap, shl_com, shl_si, shl_rst;
+wire  shl_so;
+reg   strobe_img = 1'b0;
 reg   [25:0] strobe_t = 26'd0;               // clocks left of the second since a strobe was high
 always @(posedge clk40) begin
-    if (machine_rst) strobe_t <= 26'd0;
-    else if (str_a | str_b) strobe_t <= 26'd40000000;
+    if (machine_rst || shl_rst) strobe_t <= 26'd0;
+    else if (shl_com) strobe_t <= strobe_img ? 26'd40000000 : 26'd0;
+    else if ((str_a | str_b) && !ss_freeze) strobe_t <= 26'd40000000;
     else if (strobe_t != 26'd0 && !ss_freeze) strobe_t <= strobe_t - 26'd1;
 end
 wire  strobed = strobe_t != 26'd0;
@@ -648,7 +656,11 @@ always @(posedge clk40) begin
     if (!v_vb && rvb_q && !pause) begin rap1 <= rap1 + 2'd1; rap2 <= rap2 + 2'd1; end
     if (!k1[9]) rap1 <= 2'd0;
     if (!k2[9]) rap2 <= 2'd0;
+    if (shl_cap) strobe_img <= strobed;
+    if (shl_sh) {strobe_img, rap1, rap2} <= {rap1, rap2, shl_si};
+    if (shl_rst) begin rap1 <= 2'd0; rap2 <= 2'd0; strobe_img <= 1'b0; end
 end
+assign shl_so = strobe_img;
 wire       a1 = k1[4] | (rapid_ok & k1[9] & ~rap1[1]);
 wire       a2 = k2[4] | (rapid_ok & k2[9] & ~rap2[1]);
 
@@ -677,8 +689,10 @@ wire kbd_clk, kbd_dat, kbd_hclk, kbd_hdat, kbd_ready;
 wire kbd_ss_sh, kbd_ss_com, kbd_ss_si, kbd_ss_so, kbd_idle, kbd_crst;   // its part of the save state's chain
 `ifdef SIM_PORT
 assign kbd_crst = t_ss_prst[8];
+assign shl_rst  = t_ss_prst[13];
 `else
 assign kbd_crst = 1'b0;
+assign shl_rst  = 1'b0;
 `endif
 pocket_kbd u_kbd (
     .clk      (clk40),
@@ -1086,7 +1100,7 @@ wire [1:0]  fd_active;
 
 // ================================================================== save states
 // rtl/state/x68k_state.sv: the 68000 taken and given back through its own bus, the machine frozen
-wire        ss_cpu_as, ss_cpu_rw, ss_cpu_uds, ss_cpu_lds, ss_cpu_en2, ss_cpu_pwrup, ss_dma_bus, ss_vbl, ss_vidbusy, ss_kbidle;
+wire        ss_cpu_as, ss_cpu_rw, ss_cpu_uds, ss_cpu_lds, ss_cpu_en2, ss_cpu_pwrup, ss_dma_bus, ss_vbl, ss_vidbusy, ss_kbidle, ss_opmbusy;
 wire [2:0]  ss_cpu_fc;
 wire [23:1] ss_cpu_addr;
 wire [15:0] ss_cpu_dout, ss_din, ss_w_do;
@@ -1098,7 +1112,8 @@ wire        ss_p_sh, ss_p_cap, ss_p_com, ss_p_si, ss_p_so, ss_p_en, ss_p_wr;
 wire [10:0] ss_p_clen, ss_x_clen;
 wire        ss_x_so;                    // the board's chain out, into pocket_kbd's, which ends it
 assign      kbd_ss_sh = ss_p_sh, kbd_ss_com = ss_p_com, kbd_ss_si = ss_x_so;
-assign      ss_p_so = kbd_ss_so, ss_p_clen = ss_x_clen + 11'd10;
+assign      shl_sh = ss_p_sh, shl_cap = ss_p_cap, shl_com = ss_p_com, shl_si = kbd_ss_so;
+assign      ss_p_so = shl_so, ss_p_clen = ss_x_clen + 11'd15;   // pocket_kbd's 10, the shell's 5
 wire [7:0]  ss_p_a;
 wire [15:0] ss_p_d, ss_p_q;
 `ifdef SIM_PORT
@@ -1110,10 +1125,10 @@ wire        ss_save = 1'b0, ss_load = 1'b0, ss_go = 1'b0;
 
 // The clean point: the DMAC off the bus, no raster copy or graphics fast clear under way, vidcont at
 // its rest below the picture (its line fetch over, none asked for), the keyboard at rest at both ends
-// (KBCONV and pocket_kbd: nothing to send, under way or waited for), and no
-// sector passing between pocket_disk and the floppy emulator, which the freeze stops whole
+// (KBCONV and pocket_kbd: nothing to send, under way or waited for), the FM chip done with its last
+// register write (about 16 us), and no sector passing between pocket_disk and the floppy emulator, which the freeze stops whole
 // (pocket_disk goes on, but with nothing asked of it); the engine adds vertical blank
-wire        ss_clean = ~ss_dma_bus & ~ss_vidbusy & ss_kbidle & kbd_idle & ~(|mist_rd[1:0]) & ~(|mist_wr[1:0]) & ~(|mist_ack);
+wire        ss_clean = ~ss_dma_bus & ~ss_vidbusy & ss_kbidle & kbd_idle & ~ss_opmbusy & ~(|mist_rd[1:0]) & ~(|mist_wr[1:0]) & ~(|mist_ack);
 
 x68k_state u_state (
     .clk        (clk40),
@@ -1282,7 +1297,7 @@ X68K_top u_x68k (
     .ss_cpu_as   (ss_cpu_as),   .ss_cpu_rw   (ss_cpu_rw),   .ss_cpu_uds  (ss_cpu_uds),  .ss_cpu_lds (ss_cpu_lds),
     .ss_cpu_fc   (ss_cpu_fc),   .ss_cpu_addr (ss_cpu_addr), .ss_cpu_dout (ss_cpu_dout),
     .ss_cpu_en2  (ss_cpu_en2),  .ss_cpu_pwrup(ss_cpu_pwrup),.ss_dma_bus  (ss_dma_bus),
-    .ss_vbl      (ss_vbl),      .ss_vidbusy  (ss_vidbusy),  .ss_kbidle   (ss_kbidle),
+    .ss_vbl      (ss_vbl),      .ss_vidbusy  (ss_vidbusy),  .ss_kbidle   (ss_kbidle),   .ss_opmbusy (ss_opmbusy),
     .ss_own      (ss_own),      .ss_dtack_n  (ss_dtack_n),  .ss_vpa_n    (ss_vpa_n),    .ss_din     (ss_din),
     .ss_ipl7     (ss_ipl7),     .ss_cpu_rst  (ss_cpu_rst),
     .ss_freeze   (ss_freeze),   .ss_settle   (ss_settle),   .ss_settled  (ss_settled),

@@ -1,6 +1,7 @@
 library IEEE;
 use IEEE.STD_LOGIC_1164.ALL;
 use IEEE.STD_LOGIC_UNSIGNED.ALL;
+use IEEE.NUMERIC_STD.ALL;
 
 entity e6258 is
 port(
@@ -19,6 +20,12 @@ port(
 	sys_ce  :in std_logic := '1';
 	sndclk		:in std_logic;
 	snd_ce  :in std_logic := '1';
+	-- a save state's chain, 64 bits: the queue and its handshake, the divider, the decoder. The
+	-- write latches (datinbuf, addrbuf) are left out: they are read only on a write's falling edge,
+	-- which the write itself loads them before.
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	rstn	:in std_logic
 );
 end e6258;
@@ -37,13 +44,16 @@ port(
 	sft		:in std_logic;
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	rstn	:in std_logic
 );
 
 end component;
 
 signal	nxtbuf0,nxtbuf1	:std_logic_vector(3 downto 0);
-signal	bufcount	:integer range 0 to 2;
+signal	bufcount	:integer range 0 to 3;	-- 0 to 2; a power of two for the chain
 signal	sftcount	:integer range 0 to 3;
 signal	divcount	:integer range 0 to 255;
 signal	play_start	:std_logic;
@@ -57,6 +67,8 @@ signal	datemp	:std_logic;
 signal	calcsft		:std_logic;
 signal	datinbuf	:std_logic_vector(7 downto 0);
 signal	addrbuf	:std_logic;
+signal	ss_c	:std_logic_vector(1 downto 0);
+signal	drq_r	:std_logic;	-- the request, read by the chain (Quartus won't read an out port)
 begin
 
 	process(sysclk,rstn)
@@ -76,6 +88,7 @@ begin
 
 	process(sndclk,rstn)
 	variable ldatwr	:std_logic_vector(1 downto 0);
+	variable ss_v	:std_logic_vector(16 downto 0);
 	begin
 		if rising_edge(sndclk) then
 			if(rstn='0')then
@@ -84,14 +97,26 @@ begin
 				bufcount<=0;
 				nxtbuf0<=(others=>'0');
 				nxtbuf1<=(others=>'0');
-				drq<='0';
+				drq_r<='0';
 				play_start<='0';
 				startup_wait<='0';
 				ldatwr:="00";
+			elsif(ss_sh='1')then
+				ss_v:=playen & recen & std_logic_vector(to_unsigned(bufcount,2)) & nxtbuf0 & nxtbuf1 & drq_r & play_start & startup_wait & ldatwr;
+				ss_v:=ss_v(15 downto 0) & ss_si;
+				playen<=ss_v(16);
+				recen<=ss_v(15);
+				bufcount<=to_integer(unsigned(ss_v(14 downto 13)));
+				nxtbuf0<=ss_v(12 downto 9);
+				nxtbuf1<=ss_v(8 downto 5);
+				drq_r<=ss_v(4);
+				play_start<=ss_v(3);
+				startup_wait<=ss_v(2);
+				ldatwr:=ss_v(1 downto 0);
 			elsif(snd_ce = '1')then
 				play_start<='0';
 				if(datwr='1')then
-					drq<='0';
+					drq_r<='0';
 				end if;
 				if(datuse='1')then
 					nxtbuf0<=nxtbuf1;
@@ -100,7 +125,7 @@ begin
 						bufcount<=bufcount-1;
 					end if;
 					if(bufcount<=1)then
-						drq<='1';
+						drq_r<='1';
 					end if;
 				end if;
 				if(ldatwr="10")then
@@ -111,7 +136,7 @@ begin
 							bufcount<=0;
 							nxtbuf0<=(others=>'0');
 							nxtbuf1<=(others=>'0');
-							drq<='0';
+							drq_r<='0';
 							startup_wait<='0';
 						elsif(datinbuf(1)='1')then
 							if(playen='0')then
@@ -119,7 +144,7 @@ begin
 								bufcount<=0;
 								nxtbuf0<=(others=>'0');
 								nxtbuf1<=(others=>'0');
-								drq<='1';
+								drq_r<='1';
 								play_start<='1';
 								startup_wait<='1';
 							end if;
@@ -127,7 +152,7 @@ begin
 							recen<='1';
 						end if;
 					else
-						drq<='0';
+						drq_r<='0';
 						nxtbuf1<=datinbuf(7 downto 4);
 						nxtbuf0<=datinbuf(3 downto 0);
 						bufcount<=2;
@@ -139,7 +164,12 @@ begin
 		end if;
 	end process;
 
-	process(sndclk,rstn)begin
+	drq<=drq_r;
+	ss_c(0)<=playen;
+
+	process(sndclk,rstn)
+	variable ss_v	:std_logic_vector(17 downto 0);
+	begin
 		if rising_edge(sndclk) then
 			if(rstn='0')then
 				playdat<=(others=>'0');
@@ -149,6 +179,16 @@ begin
 				calcsft<='0';
 				sftcount<=0;
 				datemp<='1';
+			elsif(ss_sh='1')then
+				ss_v:=playdat & playwr & std_logic_vector(to_unsigned(divcount,8)) & datuse & calcsft & std_logic_vector(to_unsigned(sftcount,2)) & datemp;
+				ss_v:=ss_v(16 downto 0) & ss_c(0);
+				playdat<=ss_v(17 downto 14);
+				playwr<=ss_v(13);
+				divcount<=to_integer(unsigned(ss_v(12 downto 5)));
+				datuse<=ss_v(4);
+				calcsft<=ss_v(3);
+				sftcount<=to_integer(unsigned(ss_v(2 downto 1)));
+				datemp<=ss_v(0);
 			elsif(snd_ce = '1')then
 				playwr<='0';
 				datuse<='0';
@@ -202,8 +242,12 @@ begin
 		sft		=>calcsft,
 		clk		=>sndclk,
 		ce      =>snd_ce,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_c(1),
+		ss_so	=>ss_so,
 		rstn	=>rstn
 	);
+	ss_c(1)<=playdat(3);
 
 	datout<=	((not playen) or recen) & '0' & "000000" when addr='0' else
 				(others=>'0');

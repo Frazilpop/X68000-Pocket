@@ -1010,7 +1010,8 @@ int main(int argc, char **argv) {
                     int16_t s[2] = {(int16_t)t->ym_l, (int16_t)t->ym_r};
                     fwrite(s, 2, 2, fm_f);
                 }
-                if (pcm_f && (int)t->pcm_raw != pcm_q) {
+                // a loaded run's decoder output while its chain shifts in, before the let-go, isn't sound: left out
+                if (pcm_f && (int)t->pcm_raw != pcm_q && !(fork_child && !letgo_c40)) {
                     pcm_q = t->pcm_raw;
                     fprintf(pcm_f, "%llu %d\n", (unsigned long long)(c40 - letgo_c40), (pcm_q & 0x800) ? pcm_q - 0x1000 : pcm_q);
                 }

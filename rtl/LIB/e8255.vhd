@@ -30,6 +30,10 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	-- a save state's chain, 36 bits (the ports' latches, the control register, the directions)
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	rstn	:in std_logic
 );
 end e8255;
@@ -50,7 +54,9 @@ signal	MODE	:std_logic_vector(1 downto 0);
 begin
 	RD<='1' when CSn='0' and RDn='0' else '0';
 	WR<='1' when CSn='0' and WRn='0' else '0';
-	process(clk,rstn)begin
+	process(clk,rstn)
+	variable ss_v	:std_logic_vector(35 downto 0);
+	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
 				ODAT_A<=(others=>deflogic);
@@ -61,6 +67,17 @@ begin
 				OE_B<='0';
 				OE_CH<='0';
 				OE_CL<='0';
+			elsif(ss_sh='1')then
+				ss_v:=ODAT_A & ODAT_B & ODAT_C & REG & OE_A & OE_B & OE_CH & OE_CL;
+				ss_v:=ss_v(34 downto 0) & ss_si;
+				ODAT_A<=ss_v(35 downto 28);
+				ODAT_B<=ss_v(27 downto 20);
+				ODAT_C<=ss_v(19 downto 12);
+				REG<=ss_v(11 downto 4);
+				OE_A<=ss_v(3);
+				OE_B<=ss_v(2);
+				OE_CH<=ss_v(1);
+				OE_CL<=ss_v(0);
 			elsif(ce = '1')then
 				if(WR='1')then
 					case ADR is
@@ -118,6 +135,7 @@ begin
 		end if;
 	end process;
 	
+	ss_so<=ODAT_A(7);
 	PAo<=ODAT_A;
 	PBo<=ODAT_B;
 	PCHo<=ODAT_C(7 downto 4);

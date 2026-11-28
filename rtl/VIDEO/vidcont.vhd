@@ -1184,10 +1184,12 @@ g80_ddat<=	g1_rdat( 7 downto 4) & g0_rdat( 3 downto 0);
 	
 	vlineno<=vaddr;
 
-	g0_clear<=g0_clr;
-	g1_clear<=g1_clr;
-	g2_clear<=g2_clr;
-	g3_clear<=g3_clr;
+	-- held low while the save state's chain shifts: the GVRAM port starts a row's fast clear from these
+	-- by themselves, and a 1 passing through would clear a row
+	g0_clear<=g0_clr and not ss_sh;
+	g1_clear<=g1_clr and not ss_sh;
+	g2_clear<=g2_clr and not ss_sh;
+	g3_clear<=g3_clr and not ss_sh;
 	ss_so<=haddr(9);
 	-- hadly2 at the end too: the line buffer's last write (lbwr) two clocks behind
 	ss_idle<='1' when haddr="1111111111" and hadly2="1111111111" and

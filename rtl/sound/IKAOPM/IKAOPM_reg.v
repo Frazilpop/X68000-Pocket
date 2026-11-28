@@ -86,7 +86,10 @@ module IKAOPM_reg #(parameter USE_BRAM_FOR_D32REG = 0, parameter FULLY_SYNCHRONO
     //input data for LSI test via bus registers
     input   wire            i_REG_PHASE_CH6_C2,
     input   wire            i_REG_ATTENLEVEL_CH8_C2,
-    input   wire    [13:0]  i_REG_OPDATA
+    input   wire    [13:0]  i_REG_OPDATA,
+
+    //a save state's clean point waits for a register write to be over
+    output  wire            o_WRITE_BUSY
 );
 
 
@@ -775,6 +778,7 @@ end
 ////
 
 wire        [7:0]   internal_data = o_TEST[7] ? {i_REG_PHASE_CH6_C2, i_REG_ATTENLEVEL_CH8_C2, i_REG_OPDATA[13:8]} : i_REG_OPDATA[7:0];
+assign  o_WRITE_BUSY = write_busy;
 assign  o_D = o_TEST[6] ? internal_data : {write_busy, 5'b00000, i_TIMERB_FLAG, i_TIMERA_FLAG};
 
 assign  o_D_OE = ~|{~mrst_n, ~i_A0, i_RD_n, i_CS_n};

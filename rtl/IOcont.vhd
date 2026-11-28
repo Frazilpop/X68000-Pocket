@@ -40,6 +40,13 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	-- a save state's chain, 10 bits: drives 0 and 1's disk-in edges and the disk interrupt (2 and 3
+	-- have no drive here); the registers the program writes are the write shadow's. ss_rst resets
+	-- the chained bits alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end IOcont;
@@ -76,9 +83,14 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				indiskl<=(others=>'0');
 				lindiskl<=(others=>'0');
+			elsif(ss_sh='1')then
+				indiskl(1 downto 0)<=indiskl(0) & ss_si;
+				lindiskl(1 downto 0)<=lindiskl(0) & indiskl(1);
+				diskins(1 downto 0)<=diskins(0) & lindiskl(1);
+				diskeject(1 downto 0)<=diskeject(0) & diskins(1);
 			elsif(ce = '1')then
 				lindiskl<=indiskl;
 				indiskl<=fd_diskin;
@@ -98,13 +110,18 @@ begin
 		end if;
 	end process;
 	
+	ss_so<=iackl;
+
 	fdd_intt<=diskins(3) or diskins(2) or diskins(1) or diskins(0) or diskeject(3) or diskeject(2) or diskeject(1) or diskeject(0);
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				fdd_int<='0';
 				iackl<='0';
+			elsif(ss_sh='1')then
+				fdd_int<=diskeject(1);
+				iackl<=fdd_int;
 			elsif(ce = '1')then
 				iackl<=iack;
 				if(fdd_intt='1')then

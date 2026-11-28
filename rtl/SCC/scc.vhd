@@ -24,6 +24,13 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	-- a save state's chain, 48 bits: the two register pointers, the mouse's request, interrupt and
+	-- receive flags, the mouse converter's packet (MOUSECONV); WR2, WR9 and WR1 are the write
+	-- shadow's. ss_rst resets the chained bits alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end scc;
@@ -61,6 +68,8 @@ signal	regArdat	:std_logic_vector(7 downto 0);
 signal	regBrdat	:std_logic_vector(7 downto 0);
 signal	rxextB	:std_logic;
 signal	rddatB,lrddatB	:std_logic;
+signal	ss_c	:std_logic_vector(2 downto 0);
+signal	crstn	:std_logic;
 
 component sccreg
 port(
@@ -73,6 +82,9 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	rstn	:in std_logic
 );
 end component;
@@ -94,6 +106,10 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end component;
@@ -109,8 +125,9 @@ begin
 	--datAwr<='1' when addrx=x"e98007" and wr='1' else '0';
 	datArd<='1' when addrx=x"e98007" and rd='1' else '0';
 	
-	regA :sccreg port map(wdat,cmdAwr,cmdArd,regAno,regAwr,clk,ce,rstn);
-	regB :sccreg port map(wdat,cmdBwr,cmdBrd,regBno,regBwr,clk,ce,rstn);
+	crstn<=rstn and not ss_rst;
+	regA :sccreg port map(wdat,cmdAwr,cmdArd,regAno,regAwr,clk,ce,ss_sh,ss_si,ss_c(0),crstn);
+	regB :sccreg port map(wdat,cmdBwr,cmdBrd,regBno,regBwr,clk,ce,ss_sh,ss_c(0),ss_c(1),crstn);
 
 	process(clk,rstn)begin
 		if rising_edge(clk) then
@@ -153,9 +170,12 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				m_lrts<='0';
 				m_req<='0';
+			elsif(ss_sh='1')then
+				m_lrts<=ss_c(1);
+				m_req<=m_lrts;
 			elsif(ce = '1')then
 				m_req<='0';
 				if(regBno=x"5" and regBwr='1')then
@@ -170,9 +190,12 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				m_int<='0';
 				iVectSta<=(others=>'0');
+			elsif(ss_sh='1')then
+				m_int<=m_req;
+				iVectSta<=iVectSta(1 downto 0) & m_int;
 			elsif(ce = '1')then
 				if(regBno=x"0" and regBwr='1' and wdat(5 downto 3)="111")then
 					m_int<='0';
@@ -208,10 +231,13 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				rddatB<='0';
 				lrddatB<='0';
 				rxextB<='0';
+			elsif(ss_sh='1')then
+				rddatB<=iVectSta(2);
+				rxextB<=rddatB;
 			elsif(ce = '1')then
 				if(regBno=x"8" and cmdBrd='1')then
 					rddatB<='1';
@@ -269,8 +295,13 @@ begin
 		
 		clk		=>clk,
 		ce      =>ce,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_c(2),
+		ss_so	=>ss_so,
+		ss_rst	=>ss_rst,
 		rstn	=>rstn
 	);
+	ss_c(2)<=rxextB;
 	
 	ivect<=ivectb;
 end rtl;

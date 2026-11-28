@@ -43,7 +43,14 @@ module IKAOPM_timinggen #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET 
     output  reg             o_CYCLE_15_31,
 
     output  reg             o_CYCLE_29,
-    output  reg             o_CYCLE_06_22
+    output  reg             o_CYCLE_06_22,
+
+    //a save state's chain, 22 bits: phi1's phase, the cycle counter and its decodes (ss_rst clears
+    //them alone)
+    input   wire            i_SS_SH,
+    input   wire            i_SS_SI,
+    output  wire            o_SS_SO,
+    input   wire            i_SS_RST
 );
 
 ///////////////////////////////////////////////////////////
@@ -186,7 +193,13 @@ if(FAST_RESET == 0) begin : FAST_RESET_0_phi1gen
     end
 end
 else begin : FAST_RESET_1_phi1gen
-    always @(posedge i_EMUCLK) if(!(i_phiM_PCEN_n & i_IC_n)) begin
+    always @(posedge i_EMUCLK) if(i_SS_RST) begin
+        phi1p <= 1'b1; phi1n <= 1'b1;
+    end
+    else if(i_SS_SH) begin
+        {phi1p, phi1n} <= {phi1n, i_SS_SI};
+    end
+    else if(!(i_phiM_PCEN_n & i_IC_n)) begin
         if(phi1_init)   begin phi1p <= 1'b1;   phi1n <= 1'b1;  end //reset
         else            begin phi1p <= ~phi1p; phi1n <= phi1p; end //toggle
     end
@@ -221,7 +234,13 @@ endgenerate
 //
 
 reg     [4:0]   timinggen_cntr = 5'h0;
-always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+always @(posedge i_EMUCLK) if(i_SS_RST) begin
+    timinggen_cntr <= 5'h0;
+end
+else if(i_SS_SH) begin
+    timinggen_cntr <= {timinggen_cntr[3:0], phi1p};
+end
+else if(!phi1ncen_n) begin
     if(!mrst_n) begin
         timinggen_cntr <= 5'h0;
     end
@@ -237,7 +256,21 @@ end
 //  decoder
 //
 
-always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+wire    [14:0]  ss_dec = {o_CYCLE_01, o_CYCLE_31, o_CYCLE_12_28, o_CYCLE_05_21, o_CYCLE_BYTE, o_CYCLE_05,
+                          o_CYCLE_10, o_CYCLE_03, o_CYCLE_00_16, o_CYCLE_01_TO_16, o_CYCLE_04_12_20_28,
+                          o_CYCLE_29, o_CYCLE_06_22, o_CYCLE_12, o_CYCLE_15_31};
+assign  o_SS_SO = o_CYCLE_01;
+always @(posedge i_EMUCLK) if(i_SS_RST) begin
+    {o_CYCLE_01, o_CYCLE_31, o_CYCLE_12_28, o_CYCLE_05_21, o_CYCLE_BYTE, o_CYCLE_05,
+     o_CYCLE_10, o_CYCLE_03, o_CYCLE_00_16, o_CYCLE_01_TO_16, o_CYCLE_04_12_20_28,
+     o_CYCLE_29, o_CYCLE_06_22, o_CYCLE_12, o_CYCLE_15_31} <= 15'd0;
+end
+else if(i_SS_SH) begin
+    {o_CYCLE_01, o_CYCLE_31, o_CYCLE_12_28, o_CYCLE_05_21, o_CYCLE_BYTE, o_CYCLE_05,
+     o_CYCLE_10, o_CYCLE_03, o_CYCLE_00_16, o_CYCLE_01_TO_16, o_CYCLE_04_12_20_28,
+     o_CYCLE_29, o_CYCLE_06_22, o_CYCLE_12, o_CYCLE_15_31} <= {ss_dec[13:0], timinggen_cntr[4]};
+end
+else if(!phi1ncen_n) begin
     //REG
     o_CYCLE_01          <= timinggen_cntr == 5'd0;
     o_CYCLE_31          <= timinggen_cntr == 5'd30;

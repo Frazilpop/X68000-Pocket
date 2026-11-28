@@ -1,6 +1,7 @@
 LIBRARY	IEEE;
 USE	IEEE.STD_LOGIC_1164.ALL;
 USE	IEEE.STD_LOGIC_UNSIGNED.ALL;
+USE	IEEE.STD_LOGIC_ARITH.ALL;
 
 entity MOUSECONV is
 generic(
@@ -20,6 +21,13 @@ port(
 
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	-- a save state's chain, 28 bits: the packet's progress to the SCC (its state, the wait between
+	-- bytes, the byte out and its strobe). The mouse side (PS/2, the movement) is left out: with no
+	-- mouse it stands waiting for one. ss_rst resets the chained bits alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end MOUSECONV;
@@ -124,7 +132,9 @@ signal	TXDAT0		:std_logic_vector(7 downto 0);
 signal	TXDAT1		:std_logic_vector(7 downto 0);
 signal	TXDAT2		:std_logic_vector(7 downto 0);
 constant waitrlen	:integer	:=RXINT*CLKCYC;
-signal	waitrcount	:integer range 0 to waitrlen-1;
+signal	waitrcount	:integer range 0 to 2**17-1;	-- 0 to waitrlen-1; a power of two for the chain
+signal	DATOUT_r	:std_logic_vector(7 downto 0);
+signal	RXED_r	:std_logic;
 
 begin
 
@@ -152,8 +162,14 @@ begin
 	rstn	=>rstn
 	);
 
+	DATOUT<=DATOUT_r;
+	RXED<=RXED_r;
+	ss_so<=DATOUT_r(7);
+
 	process(clk,rstn)
 	variable tmp	:std_logic_vector(9 downto 0);
+	variable ss_v	:std_logic_vector(27 downto 0);
+	variable ss_s	:std_logic_vector(1 downto 0);
 	begin
 		if rising_edge(clk) then
 			if(rstn='0')then
@@ -164,14 +180,37 @@ begin
 				WAITSFT<=0;
 				M_TXDAT<=(others=>'0');
 				--TXEMPb<='0';
-				RXED<='0';
+				RXED_r<='0';
 				waitrcount<=0;
 				TXDAT0<=(others=>'0');
 				TXDAT1<=(others=>'0');
 				TXDAT2<=(others=>'0');
+			elsif(ss_rst='1')then
+				RXED_r<='0';
+				waitrcount<=0;
+				SCCSTATE<=SCST_IDLE;
+				DATOUT_r<=(others=>'0');
+			elsif(ss_sh='1')then
+				case SCCSTATE is
+				when SCST_TX0 => ss_s:="01";
+				when SCST_TX1 => ss_s:="10";
+				when SCST_TX2 => ss_s:="11";
+				when others   => ss_s:="00";
+				end case;
+				ss_v:=DATOUT_r & RXED_r & ss_s & conv_std_logic_vector(waitrcount,17);
+				ss_v:=ss_v(26 downto 0) & ss_si;
+				DATOUT_r<=ss_v(27 downto 20);
+				RXED_r<=ss_v(19);
+				case ss_v(18 downto 17) is
+				when "01"   => SCCSTATE<=SCST_TX0;
+				when "10"   => SCCSTATE<=SCST_TX1;
+				when "11"   => SCCSTATE<=SCST_TX2;
+				when others => SCCSTATE<=SCST_IDLE;
+				end case;
+				waitrcount<=conv_integer(ss_v(16 downto 0));
 			elsif(ce = '1')then
 				M_WRn<='1';
-				RXED<='0';
+				RXED_r<='0';
 				if(WAITCNT>0)then
 					WAITCNT<=WAITCNT-1;
 				elsif(WAITSFT>0)then
@@ -317,18 +356,18 @@ begin
 							SCCSTATE<=SCST_TX0;
 						end if;
 					when SCST_TX0 =>
-						DATOUT<=TXDAT0;
-						RXED<='1';
+						DATOUT_r<=TXDAT0;
+						RXED_r<='1';
 						waitrcount<=waitrlen-1;
 						SCCSTATE<=SCST_TX1;
 					when SCST_TX1 =>
-						DATOUT<=TXDAT1;
-						RXED<='1';
+						DATOUT_r<=TXDAT1;
+						RXED_r<='1';
 						waitrcount<=waitrlen-1;
 						SCCSTATE<=SCST_TX2;
 					when SCST_TX2 =>
-						DATOUT<=TXDAT2;
-						RXED<='1';
+						DATOUT_r<=TXDAT2;
+						RXED_r<='1';
 						SCCSTATE<=SCST_IDLE;
 					when others =>
 						SCCSTATE<=SCST_IDLE;

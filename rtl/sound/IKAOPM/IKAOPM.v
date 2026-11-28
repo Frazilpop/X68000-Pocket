@@ -50,7 +50,16 @@ module IKAOPM #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET = 0,
     `ifdef IKAOPM_BUSY_FLAG_ENABLE
     , output  wire            o_EMU_BUSY_FLAG
     `endif 
+
+    //a save state's chain through the timers and the timing generator (60 bits), and the write busy
+    //flag its clean point waits on; i_SS_RST clears the chained bits alone
+    , input   wire            i_SS_SH
+    , input   wire            i_SS_SI
+    , output  wire            o_SS_SO
+    , input   wire            i_SS_RST
+    , output  wire            o_SS_BUSY
 );
+wire            ss_tg_so;
 
 
 
@@ -200,7 +209,12 @@ IKAOPM_timinggen #(
     .o_CYCLE_15_31              (cycle_15_31                ),
 
     .o_CYCLE_29                 (cycle_29                   ),
-    .o_CYCLE_06_22              (cycle_06_22                )
+    .o_CYCLE_06_22              (cycle_06_22                ),
+
+    .i_SS_SH                    (i_SS_SH                    ),
+    .i_SS_SI                    (i_SS_SI                    ),
+    .o_SS_SO                    (ss_tg_so                   ),
+    .i_SS_RST                   (i_SS_RST                   )
 );
 
 
@@ -281,7 +295,9 @@ IKAOPM_reg #(
 
     .i_REG_PHASE_CH6_C2         (reg_phase_ch6_c2           ),
     .i_REG_ATTENLEVEL_CH8_C2    (reg_attenlevel_ch8_c2      ),
-    .i_REG_OPDATA               (acc_opdata                 )
+    .i_REG_OPDATA               (acc_opdata                 ),
+
+    .o_WRITE_BUSY               (o_SS_BUSY                  )
 );
 
 
@@ -487,7 +503,12 @@ IKAOPM_timer TIMER (
     .o_TIMERA_OVFL              (timera_ovfl                ),
     .o_TIMERA_FLAG              (timera_flag                ),
     .o_TIMERB_FLAG              (timerb_flag                ),
-    .o_IRQ_n                    (o_IRQ_n                    )
+    .o_IRQ_n                    (o_IRQ_n                    ),
+
+    .i_SS_SH                    (i_SS_SH                    ),
+    .i_SS_SI                    (ss_tg_so                   ),
+    .o_SS_SO                    (o_SS_SO                    ),
+    .i_SS_RST                   (i_SS_RST                   )
 );
 
 endmodule 

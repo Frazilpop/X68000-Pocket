@@ -20,6 +20,12 @@ port(
 	
 	sclk	:in std_logic;
 	sys_ce  :in std_logic := '1';
+	-- a save state's chain, 8 bits: the contrast as it steps toward the program's (the target is
+	-- the write shadow's) and the vertical enable's edge; ss_rst resets them alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	srstn	:in std_logic
 );
 end contcont;
@@ -51,14 +57,18 @@ begin
 	end process;
 	rddat<=x"0" & target(extwid+3 downto extwid);
 	contrast<=contval;
+	ss_so<=contval(extwid+3);
 	
 	process(sclk,srstn)
 	variable lviden	:std_logic;
 	begin
 		if rising_edge(sclk) then
-			if(srstn='0')then
+			if(srstn='0' or ss_rst='1')then
 				lviden:='0';
 				contval<=(others=>'0');
+			elsif(ss_sh='1')then
+				contval<=contval(extwid+2 downto 0) & lviden;
+				lviden:=ss_si;
 			elsif(sys_ce = '1')then
 				if(lviden='1' and vviden='0')then
 					if(contval>target)then

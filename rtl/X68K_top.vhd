@@ -220,6 +220,7 @@ port(
 	ss_vbl      :out std_logic;		-- the renderer's vertical blank
 	ss_vidbusy  :out std_logic;		-- a raster copy or a graphics fast clear under way, or vidcont away from its rest
 	ss_kbidle   :out std_logic;		-- the keyboard controller at rest, nothing to or from the keyboard
+	ss_opmbusy  :out std_logic;		-- the FM chip busy with a register write
 	ss_own      :in std_logic := '0';
 	ss_dtack_n  :in std_logic := '1';
 	ss_vpa_n    :in std_logic := '1';
@@ -231,7 +232,7 @@ port(
 	ss_settled  :out std_logic;
 	-- the simulation's: parts reset alone, so a fork's loaded run shows what each holds (0 vidcont, 1 the
 	-- sprite engine, 2 the VRAM ports, 3 the DMAC, 4 what the MFP's chain carries, 5 the raster copy, 6 what the CRTC's chain carries, 8 the keyboard path's; 7 leaves the ports unloaded); tied off in a build
-	ss_prst     :in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_prst     :in std_logic_vector(23 downto 0) := (others=>'0');
 	-- the parts' ports, while frozen: a chain through their registers (ss_clen bits from ss_si to ss_so;
 	-- ss_cap takes the images of what isn't bits, ss_com puts them back) and words by address
 	ss_sh       :in std_logic := '0';
@@ -269,12 +270,17 @@ signal scan_rstn, render_rstn, scan_lsel :std_logic;
 signal render_hb, render_vb :std_logic;
 signal ss_pen_dma, ss_pwr_dma :std_logic;
 signal ss_pq_dma :std_logic_vector(15 downto 0);
--- the chain: ss_si, the DMAC, the MFP, vidcont, the CRTC, ss_so
-signal ss_so_dma, ss_so_mfp, ss_so_vid :std_logic;
+-- the chain: ss_si, the DMAC, the MFP, vidcont, the CRTC, the MSM6258, the PPI, INTcont, IOcont,
+-- contcont, the FM chip's timers and phase, the SCC, ss_so
+signal ss_so_dma, ss_so_mfp, ss_so_vid, ss_so_crtc, ss_so_pcm, ss_so_ppi, ss_so_int, ss_so_io, ss_so_cont, ss_so_opm :std_logic;
 signal ss_clen_dma :std_logic_vector(10 downto 0);
 constant MFP_CLEN :integer := 176;	-- 143, then the keyboard controller's 33
 constant VID_CLEN :integer := 50;
 constant CRTC_CLEN :integer := 95;
+constant PCM_CLEN :integer := 64;
+constant SYS_CLEN :integer := 36 + 21 + 10 + 7;	-- the PPI, INTcont, IOcont, contcont (context+5)
+constant OPM_CLEN :integer := 22 + 38;			-- IKAOPM's timing generator, its timers
+constant SCC_CLEN :integer := 48;
 signal vid_ssidle :std_logic;
 signal scan_video_mode :std_logic_vector(1 downto 0);
 signal pixel_ce_pipe :std_logic_vector(1 downto 0);
@@ -1315,7 +1321,11 @@ port(
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
 	rstn	:in std_logic;
-	ss_own	:in std_logic := '0'
+	ss_own	:in std_logic := '0';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0'
 );
 end component;
 
@@ -2469,6 +2479,10 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end component;
@@ -2510,6 +2524,10 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	rstn	:in std_logic
 );
 end component;
@@ -2579,6 +2597,9 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	rstn	:in std_logic
 );
 end component;
@@ -2612,7 +2633,12 @@ port(
 	o_EMU_R_EX       :out std_logic_vector(15 downto 0);
 	o_EMU_L_EX       :out std_logic_vector(15 downto 0);
 	o_EMU_R          :out std_logic_vector(15 downto 0);
-	o_EMU_L          :out std_logic_vector(15 downto 0)
+	o_EMU_L          :out std_logic_vector(15 downto 0);
+	i_SS_SH          :in  std_logic;
+	i_SS_SI          :in  std_logic;
+	o_SS_SO          :out std_logic;
+	i_SS_RST         :in  std_logic;
+	o_SS_BUSY        :out std_logic
 );
 end component;
 
@@ -2633,6 +2659,9 @@ port(
 	sys_ce  :in std_logic := '1';
 	sndclk		:in std_logic;
 	snd_ce  :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	rstn	:in std_logic
 );
 end component;
@@ -2738,6 +2767,10 @@ port(
 	
 	sclk	:in std_logic;
 	sys_ce  :in std_logic := '1';
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
 	srstn	:in std_logic
 );
 end component;
@@ -3093,7 +3126,11 @@ begin
 		clk		=>sysclk,
 		ce      =>sys_ce,
 		rstn	=>srstn,
-		ss_own	=>ss_own
+		ss_own	=>ss_own,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_so_ppi,
+		ss_so	=>ss_so_int,
+		ss_rst	=>ss_prst(11)
 	);
 	
 	DMA	:DMA63450 generic map(HAS_CH1=>HAS_SASI) port map(
@@ -3636,7 +3673,7 @@ begin
 	CRTC	:x68k_native_crtc
 	port map(
         config_clk =>sysclk, pclk =>scanclk, scan_ready =>scan_ready, freeze =>ss_freeze,
-        ss_sh =>ss_sh, ss_cap =>ss_cap, ss_com =>ss_com, ss_si =>ss_so_vid, ss_so =>ss_so, ss_rst =>ss_prst(6),
+        ss_sh =>ss_sh, ss_cap =>ss_cap, ss_com =>ss_com, ss_si =>ss_so_vid, ss_so =>ss_so_crtc, ss_rst =>ss_prst(6),
         active_mode =>scan_mode, scan_LRAMSEL =>scan_lsel,
         render_hblank =>render_hb, render_vblank =>render_vb,
         render_reset_n =>render_rstn, scan_reset_n =>scan_rstn,
@@ -3717,6 +3754,10 @@ begin
 
 		sclk	=>sysclk,
 		sys_ce  =>sys_ce,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_so_io,
+		ss_so	=>ss_so_cont,
+		ss_rst	=>ss_prst(12),
 		srstn	=>vid_rstn
 	);
     scan_reset_out <= scan_rstn;
@@ -4462,6 +4503,10 @@ begin
 		
 		clk			=>sysclk,
 		ce          =>sys_ce,
+		ss_sh		=>ss_sh,
+		ss_si		=>ss_so_int,
+		ss_so		=>ss_so_io,
+		ss_rst		=>ss_prst(12),
 		rstn		=>srstn
 	);
 	SASI_IACK<='0';
@@ -4494,7 +4539,10 @@ begin
 		
 		clk		=>sysclk,
 		ce      =>sys_ce,
-		rstn	=>srstn
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_so_pcm,
+		ss_so	=>ss_so_ppi,
+		rstn	=>srstn and not ss_prst(10)
 	);
 
 	ppi_pai<='1' & pJoyA(5 downto 4) & '1' & pJoyA(3 downto 0);
@@ -4608,7 +4656,7 @@ begin
 		ss_rst	=>ss_prst(4),
 		ss_kbrst =>ss_prst(8)
 	);
-	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN;
+	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN + PCM_CLEN + SYS_CLEN + OPM_CLEN + SCC_CLEN;
 	
 	scc_u	:scc generic map(
 		CLKCYC	=>SCFREQ
@@ -4630,6 +4678,10 @@ begin
 		
 		clk		=>sysclk,
 		ce      =>sys_ce,
+		ss_sh	=>ss_sh,
+		ss_si	=>ss_so_opm,
+		ss_so	=>ss_so,
+		ss_rst	=>ss_prst(15),
 		rstn	=>srstn
 	);
 
@@ -4700,7 +4752,12 @@ begin
 		o_EMU_L_EX     => open,
 		o_EMU_R        => ikaopm_sndr,
 		o_EMU_L        => ikaopm_sndl,
-		o_phi1         => open
+		o_phi1         => open,
+		i_SS_SH        => ss_sh,
+		i_SS_SI        => ss_so_cont,
+		o_SS_SO        => ss_so_opm,
+		i_SS_RST       => ss_prst(14),
+		o_SS_BUSY      => ss_opmbusy
 	);
 
 	opm_odat     <= ikaopm_odat;
@@ -4740,8 +4797,11 @@ begin
 		sysclk	=>sysclk,
 		sys_ce  =>sys_ce,
 		sndclk	=>sndclk,
-		snd_ce  =>'1',
-		rstn		=>srstn
+		snd_ce  =>not ss_freeze,	-- the decoder's decay runs on the raw clock: held by a save state's freeze
+		ss_sh		=>ss_sh,
+		ss_si		=>ss_so_crtc,
+		ss_so		=>ss_so_pcm,
+		rstn		=>srstn and not ss_prst(9)
 	);
 	
 	-- pcm_sndL<= (others=>'0') when (pcm_enL='0' and ppi_pcloe='1') else (pcm_snd(11) & pcm_snd & "000");

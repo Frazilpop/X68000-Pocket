@@ -15,6 +15,10 @@ port(
 	sft		: in  std_logic;
 	clk		: in  std_logic;
 	ce		: in  std_logic := '1';
+	-- a save state's chain (29 bits, ss_si in, ss_so out, a bit a clock while ss_sh is high)
+	ss_sh	: in  std_logic := '0';
+	ss_si	: in  std_logic := '0';
+	ss_so	: out std_logic;
 	rstn	: in  std_logic
 );
 end calcadpcm;
@@ -34,7 +38,7 @@ architecture rtl of calcadpcm is
 	constant INDEX_SHIFT : index_shift_t := (-1, -1, -1, -1, 2, 4, 6, 8);
 
 	signal signal_acc : signed(12 downto 0);
-	signal step_idx   : integer range 0 to 48;
+	signal step_idx   : integer range 0 to 63;	-- 0 to 48; a power of two, so a pattern the chain shifts through stays in range
 	signal lplayen    : std_logic;
 	signal decay_div  : unsigned(8 downto 0);
 
@@ -45,6 +49,7 @@ begin
 		variable delta      : integer range 0 to 2910;
 		variable new_signal : integer;
 		variable new_step   : integer;
+		variable ss_v       : std_logic_vector(28 downto 0);
 	begin
 		if rising_edge(clk) then
 			if rstn = '0' then
@@ -52,6 +57,13 @@ begin
 				step_idx   <= 0;
 				lplayen    <= '0';
 				decay_div  <= (others => '0');
+			elsif ss_sh = '1' then
+				ss_v := lplayen & std_logic_vector(decay_div) & std_logic_vector(signal_acc) & std_logic_vector(to_unsigned(step_idx, 6));
+				ss_v := ss_v(27 downto 0) & ss_si;
+				lplayen    <= ss_v(28);
+				decay_div  <= unsigned(ss_v(27 downto 19));
+				signal_acc <= signed(ss_v(18 downto 6));
+				step_idx   <= to_integer(unsigned(ss_v(5 downto 0)));
 			elsif ce = '1' then
 				lplayen <= playen;
 
@@ -122,5 +134,6 @@ begin
 	end process;
 
 	datout <= std_logic_vector(signal_acc(11 downto 0));
+	ss_so  <= lplayen;
 
 end rtl;

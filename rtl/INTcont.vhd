@@ -59,7 +59,14 @@ port(
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
 	rstn	:in std_logic;
-	ss_own	:in std_logic := '0'	-- a save state's engine owns the CPU's bus: its acknowledge isn't the machine's
+	ss_own	:in std_logic := '0';	-- a save state's engine owns the CPU's bus: its acknowledge isn't the machine's
+	-- a save state's chain, 21 bits: the inputs' synchronisers and the pending flags, which follow
+	-- the inputs only while the enable runs (a load's let-go would see them a few clocks late);
+	-- ss_rst resets them alone
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0'
 );
 end INTcont;
 architecture rtl of INTcont is
@@ -173,11 +180,14 @@ begin
 
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				sINT<=(others=>'0');
 				lINT<=(others=>'0');
 				--lINTclr<=(others=>'0');
 				--svectv<=(others=>x"00");
+			elsif(ss_sh='1')then
+				sINT<=sINT(6 downto 1) & ss_si;
+				lINT<=lINT(6 downto 1) & sINT(7);
 			elsif(ce = '1')then
 				sINT<=vINT;
 				lINT<=sINT;
@@ -191,8 +201,10 @@ begin
 	variable iINTact	:integer range 0 to 7;
 	begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				INTe<=(others=>'0');
+			elsif(ss_sh='1')then
+				INTe<=INTe(6 downto 1) & lINT(7);
 			elsif(ce = '1')then
 				iINTact:=conv_integer(INTact);
 				for i in 1 to 7 loop
@@ -286,9 +298,13 @@ begin
 		if(rstn='0')then
 			IPL<="111";
 		elsif(clk' event and clk='1')then
-			IPL<=INTnum;
+			if(ss_sh='0')then	-- held while the chain shifts: a pending flag passing level 7's place would be an NMI's edge
+				IPL<=INTnum;
+			end if;
 		end if;
 	end process;
+
+	ss_so<=INTe(7);
 
 	iack7<=iackv(7);
 	iack6<=iackv(6);
