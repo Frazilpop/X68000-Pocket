@@ -40,9 +40,11 @@ port(
 	
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
-	-- a save state's chain, 10 bits: drives 0 and 1's disk-in edges and the disk interrupt (2 and 3
-	-- have no drive here); the registers the program writes are the write shadow's. ss_rst resets
-	-- the chained bits alone
+	-- a save state's chain, 13 bits: drives 0 and 1's disk-in edges and the disk interrupt (2 and 3
+	-- have no drive here), and the interrupt request and its vector's low bits, which are taken from
+	-- the others each clock enable but stand frozen with the machine (a loaded run's own would reach
+	-- the interrupt controller's edge at the let-go); the registers the program writes are the write
+	-- shadow's. ss_rst resets the chained bits alone
 	ss_sh	:in std_logic := '0';
 	ss_si	:in std_logic := '0';
 	ss_so	:out std_logic;
@@ -110,7 +112,7 @@ begin
 		end if;
 	end process;
 	
-	ss_so<=iackl;
+	ss_so<=INTn(1);
 
 	fdd_intt<=diskins(3) or diskins(2) or diskins(1) or diskins(0) or diskeject(3) or diskeject(2) or diskeject(1) or diskeject(0);
 	
@@ -149,9 +151,12 @@ begin
 	
 	process(clk,rstn)begin
 		if rising_edge(clk) then
-			if(rstn='0')then
+			if(rstn='0' or ss_rst='1')then
 				INTn<=(others=>'0');
 				int<='0';
+			elsif(ss_sh='1')then
+				int<=iackl;
+				INTn<=INTn(0) & int;
 			elsif(ce = '1')then
 				int<='0';
 				INTn<=(others=>'0');

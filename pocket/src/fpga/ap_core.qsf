@@ -734,6 +734,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_diag.sv
 set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_audio_resample.sv
 set_global_assignment -name HEX_FILE core/pocket_audio_poly.hex
 set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_disk.sv
+set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_state.sv
 set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_sram_slot.sv
 set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_pad.sv
 set_global_assignment -name SYSTEMVERILOG_FILE core/pocket_kbd.sv

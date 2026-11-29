@@ -2,7 +2,7 @@ module x68k_native_crtc
 (
 	input               gclk,
 	input               freeze,     // a save state's: the dot clock held, so the raster stands where it is
-	// a save state's chain while frozen (SAVESTATES.md, the ports), on gclk: CRTC_CLEN bits from ss_si,
+	// a save state's chain while frozen (rtl/state/x68k_state.sv, the parts' ports), on gclk: CRTC_CLEN bits from ss_si,
 	// through the renderer's side (its line and blank synchronisers, its bank) and then an image of the
 	// scan side's counters (the dot's fraction, the raster, the frame's clock count), taken at ss_cap
 	// and put back at ss_com, as those run on pclk; ss_rst resets what the chain carries alone (the

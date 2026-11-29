@@ -92,8 +92,10 @@ module x68k_state (
     output reg  [15:0] p_d,
     input  wire [15:0] p_q,
     input  wire        p_skip,          // the simulation's: a loaded run leaves the ports as they are (a control)
-    input  wire        p_hold,          // the simulation's: the let-go held (a fork's runs let go in the same phase)
+    input  wire [1:0]  p_hold,          // the simulation's: the let-go held (a fork's runs let go in the same phase);
+                                        // bit 1 holds memcont's settle too (a long hold, a loaded run's)
 
+    output reg         turn,            // pulse: the frame's first read let go, on the E clock's turn (both runs)
     output reg  [15:0] dbg_wait,        // the longest wait for a clean point, in units of 1024 clocks
     output reg         dbg_stop         // the last save found the CPU stopped
 );
@@ -217,7 +219,7 @@ module x68k_state (
                        ((st == E_CODE && parked && !release_r && !nofreeze) || (st == E_LRST && held)) ? 2'd2 : 2'd1;
 
     always @(posedge clk) begin
-        we <= 1'b0;
+        we <= 1'b0; turn <= 1'b0;
         if (w_rd) ra <= w_addr;
         w_do <= rq;
 `ifdef SS_SCRAMBLE
@@ -281,9 +283,9 @@ module x68k_state (
                 end
                 else if (kind == K_FRAME && cpu_rw && st == E_CODE && release_r && !frame_read) begin
                     // the first read of the frame: memcont settled and the E clock at its count first
-                    if (!nofreeze) settle <= 1'b1;
-                    if (nofreeze || (settled_s[1] && cpu_en2 && ecnt == E_AT && !p_hold)) begin
-                        frame_read <= 1'b1; dtack_n <= 1'b0; cyc_done <= 1'b1;
+                    if (!nofreeze && !p_hold[1]) settle <= 1'b1;
+                    if (nofreeze || (settled_s[1] && cpu_en2 && ecnt == E_AT && !p_hold[0])) begin
+                        frame_read <= 1'b1; dtack_n <= 1'b0; cyc_done <= 1'b1; turn <= !nofreeze;
                     end
                 end
                 else begin dtack_n <= 1'b0; cyc_done <= 1'b1; end
@@ -460,7 +462,7 @@ module x68k_state (
 
     initial begin
         dtack_n = 1'b1; vpa_n = 1'b1; din = 16'h0; ipl7 = 1'b0; cpu_rst = 1'b0; freeze = 1'b0; settle = 1'b0;
-        dbg_wait = 16'd0; dbg_stop = 1'b0; release_r = 1'b0; was_stop = 1'b0;
+        dbg_wait = 16'd0; dbg_stop = 1'b0; turn = 1'b0; release_r = 1'b0; was_stop = 1'b0;
         p_cap = 1'b0; p_com = 1'b0; p_en = 1'b0; p_wr = 1'b0; p_a = 9'd0; p_d = 16'd0;
     end
 

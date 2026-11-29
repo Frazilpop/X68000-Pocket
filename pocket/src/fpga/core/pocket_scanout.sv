@@ -46,6 +46,8 @@ module pocket_scanout (
 
     input  wire         clk40,
     input  wire         black,          // the picture black, the syncs running
+    input  wire         cut,            // a save state under way: the board's raster stops, or starts again
+                                        // where the file has it
     input  wire         own_raster,     // the boot ROM not in yet: no syncs from the board, black
     input  wire         diag_on,
     input  wire         bars,
@@ -184,6 +186,22 @@ module pocket_scanout (
         end
     end
 
+    // A frame a save state cuts (its raster stopped for the save, or the file's raster started part way
+    // through it) gives counts that are no mode at all, and the slot chosen from them goes to the scaler for
+    // the frame after next: a loaded game showed two frames in the wrong slot, a 256 x 512 picture in the
+    // 256 x 256 one. So the picture stays black for the two frames after the last one cut, the first whose
+    // slot was chosen from a whole frame being the first shown.
+    reg        cut_now = 1'b0;
+    reg  [1:0] cut_hist = 2'b00;
+    always @(posedge clk40) begin
+        if (cut) cut_now <= 1'b1;
+        if (m_vs && !vs_q) begin
+            cut_hist <= {cut_hist[0], cut_now | cut};
+            cut_now  <= cut;
+        end
+    end
+    wire       cut_black = cut | cut_now | (|cut_hist);
+
     // -------------------------------------------------------------------- bus
     // s_de is the level of the latest pixel, and changes only with one: DE rises on a line's first
     // pixel and falls on the first blank one after its last, SKIP fills the clocks between. DE may
@@ -216,7 +234,7 @@ module pocket_scanout (
         video_de   <= de_next;
         video_skip <= de_next & ~new_pix;
         if (de_next)
-            video_rgb <= black ? 24'd0 : {dr, dg, db};
+            video_rgb <= (black | cut_black) ? 24'd0 : {dr, dg, db};
         else if (video_de)
             video_rgb <= {8'd0, slot, 13'd0};          // DE has just fallen
         else

@@ -60,6 +60,11 @@ port(
 	mon			:out std_logic;
 	sclk		:in std_logic;
 	sys_ce      :in std_logic := '1';
+	-- a save state's chain, 1 bit: the IPL ROM seen at 000000, as after a reset until the program
+	-- first reaches the top half of the space
+	ss_sh		:in std_logic := '0';
+	ss_si		:in std_logic := '0';
+	ss_so		:out std_logic;
 	rstn		:in std_logic
 );
 end X68mmapCV;
@@ -138,11 +143,14 @@ begin
 	b_rd<=m_rd;
 	b_wrb<=	(not m_uds & not m_lds) when m_wr='1' else "00";
 	b_wr<=b_wrb;
+	ss_so<=IPLen;
 
 	process(sclk,rstn)begin
 		if rising_edge(sclk) then
 			if(rstn='0')then
 				IPLen<='1';
+			elsif(ss_sh='1')then
+				IPLen<=ss_si;
 			elsif(sys_ce = '1')then
 				if(m_addr(23)='1' and m_as='0')then
 					IPLen<='0';

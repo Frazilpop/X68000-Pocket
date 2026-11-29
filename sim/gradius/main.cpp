@@ -85,6 +85,16 @@ static struct {
     int fork_reset = 0;            // --fork-reset MASK: the loaded run resets these parts alone first (X68K_top's ss_prst)
     std::vector<int> fork_also;    // --fork-also M,M: loaded runs with these masks first, one at a time from the same frozen
                                    // point, each into OUT/fork_MM/ and run to the end before the next; then the fork as above
+    int state_save = -1;           // --state-save F FILE: a Memory at frame F through the bridge, as the Pocket makes one,
+    std::string state_save_file;   //   read into FILE (FILE.meta beside it: its let-go's clock); the run goes on
+    int state_load = -1;           // --state-load F FILE: FILE written through the bridge at frame F and Savestate Load;
+    std::string state_load_file;   //   with FILE.meta, the let-go held to the saving run's phase
+    int state_clocks = 38;         // --state-pace N: clocks of 74.25 MHz a bridge word of the file (38: 512 ns, the Pocket's quickest)
+    int state_k74 = 40000;         // the APF goes back to its loop this long after a save state's let-go, in both runs
+    int state_hold_p = 2;          // --state-hold P: a load's let-go held to the first phase-matched clock P periods on from its ok
+    int state_save2 = -1;          // --state-resave F FILE: a second Memory, at frame F of this run (a loaded one read back)
+    double state_save2_us = -1;    // --state-resave-us U FILE: the second Memory U us after the first let-go (save's or load's)
+    std::string state_save2_file;
 } opt;
 
 static double sim_us() { return now_fs * 1e-9; }
@@ -109,6 +119,10 @@ static void io_log(uint32_t a);
 static uint64_t as_from;
 static long cyc_n[2][2]; static uint64_t cyc_clk[2][2]; static long cyc_hist[2][2][8];
 static long main_ram(long fill);
+static long main_ram_blocks();
+static std::vector<uint8_t> st_loaded;   // the file a --state-load wrote, to check main RAM against
+static void main_ram_vs_file();
+static long main_ram_blocks();      // main RAM's 1 KB blocks that aren't zero, in the SDRAM model
 static bool ram_check_due;          // a reset asked: main RAM counted at the first access after a pause of 1 ms
 static uint64_t last_bus_fs;
 static FILE *times_f;              // --state-fork: each access's end, in clocks of 40 MHz from the let-go, the first 2,000,000
@@ -192,6 +206,8 @@ static void bus_break_frame_end() {        // a line for each frame with breaks,
     bus_breaks_frame = 0;
 }
 static FILE *frames_f;
+static FILE *frames_after_f;       // a save state's runs: each frame from the let-go, its number counted from there
+static int letgo_frame;
 static uint32_t crc_table[256];
 // frame rates on the video bus, VS to VS, of frames with any DE
 static uint64_t vs_fs_last;
@@ -258,6 +274,7 @@ static void frame_end() {
         fprintf(frames_f, "%d %d %d %d %08x %06x %ld\n", frame_no, w, h, slot_shown, c, last_addr[(last_i - 1) & 7], bus_total);
 #endif
         fflush(frames_f);
+        if (frames_after_f) { fprintf(frames_after_f, "%d %d %d %d %08x\n", frame_no - letgo_frame, w, h, slot_shown, c); fflush(frames_after_f); }
         char m[64]; snprintf(m, sizeof m, "%dx%d slot %d", w, h, slot_shown);
         if (!modes_seen.count(m)) { modes_seen[m] = frame_no; printf("frame %d: mode %s\n", frame_no, m); }
         bool save = opt.every && frame_no % opt.every == 0;
@@ -358,6 +375,19 @@ static inline void strobes_low() { t->bridge_wr = 0; t->bridge_rd = 0; }
 
 static int host_result;
 static bool shutting_down, shut_done;
+
+// save states through the bridge (--state-save, --state-load), as the Pocket makes and loads a Memory
+static bool st_save_done, st_save2_done, st_load_done;
+static int st_mode;                 // 1 a save under way, 2 a load: its let-go watched for
+static bool st_letgo;
+static uint64_t st_letgo_c40, st_letgo_c74;
+static uint64_t st_target;          // a load's let-go held to this clock of 40 MHz
+static uint64_t st_align = ~0ull;   // the saving run's let-go, from its FILE.meta
+static uint64_t st_turn_a = ~0ull;  // the saving run's E clock turn (the frame's first read let go), from its FILE.meta
+static uint64_t st_turn;            // this run's, when it came
+static bool st_find_e;              // a loaded run: its E clock's phase looked for, to choose the turn it lets go on
+static std::string st_meta_out;
+static const uint64_t ST_PERIOD = 134680;   // clk40 and clk_74a in the same phase, and the E clock's turn (--fork-hold)
 static std::vector<std::pair<int, std::string>> apf_log;
 static FILE *apf_log_f;
 static bool menu_now, menu_want;
@@ -435,6 +465,84 @@ startup:
             // another set: only its first files
             if (opt.reload_disks) for (int i = opt.reload_disks; i < 7; i++) { disks[i].clear(); opt.ghost[i] = 0; }
             goto startup;
+        }
+
+        // a Memory: Savestate Start, its answer and size, the file read a word ahead; the run goes on. The
+        // APF answers no card command meanwhile (the Pocket's own way), and goes back to its loop a fixed time
+        // after the let-go, so a run loaded from the file finds it in the same place
+        {
+            std::string sv_file; bool sv = false;
+            if (opt.state_save >= 0 && !st_save_done && frame_no >= opt.state_save) { st_save_done = true; sv = true; sv_file = opt.state_save_file; }
+            else if (opt.state_save2 >= 0 && !st_save2_done && frame_no >= opt.state_save2) { st_save2_done = true; sv = true; sv_file = opt.state_save2_file; }
+            else if (opt.state_save2_us >= 0 && !st_save2_done && st_letgo_c40 && (c40 - st_letgo_c40) / 40.0125 >= opt.state_save2_us) {
+                st_save2_done = true; sv = true; sv_file = opt.state_save2_file;
+            }
+            if (sv) {
+                int pace = opt.bridge_clocks; opt.bridge_clocks = opt.state_clocks;
+                printf("APF: Savestate Start at frame %d, %.1f us\n", frame_no, sim_us());
+                st_mode = 1; st_letgo = false;
+                HOST_CMD(0x00A0, 1, 0, 0);
+                for (;;) { HOST_CMD(0x00A0, 0, 0, 0); if (host_result >= 2) break; co_await us(100); }
+                if (host_result != 2) { printf("APF: the save refused (%d) at %.1f us\n", host_result, sim_us()); st_mode = 0; }
+                else {
+                    uint32_t size;
+                    BR_REG(0xF8000048, size);
+                    printf("APF: saving %u bytes from %.1f us\n", size, sim_us()); fflush(stdout);
+                    std::vector<uint8_t> f(size);
+                    BR_RD(0x50000000, v);
+                    for (uint32_t i = 0; i < size; i += 4) {
+                        BR_RD(0x50000000 + (i + 4 < size ? i + 4 : i), v);
+                        f[i] = v >> 24; f[i + 1] = v >> 16; f[i + 2] = v >> 8; f[i + 3] = v;
+                    }
+                    {   // the bitmap's main RAM blocks against the SDRAM model's, the machine frozen
+                        long marked = 0, ram = 0;
+                        for (uint32_t k = 0; k < 13376 && 0x8000 + k / 8 < size; k++) if (f[0x8000 + k / 8] >> (7 - k % 8) & 1) { marked++; if (k >= 1088) ram++; }
+                        printf("APF: the file read by %.1f us: %ld blocks, %ld of main RAM; the SDRAM holds %ld that aren't zero\n",
+                               sim_us(), marked, ram, main_ram_blocks());
+                        st_loaded = f; main_ram_vs_file();      // the machine still frozen
+                        auto &ew = t->rootp->sim_port__DOT__u_core__DOT__u_state__DOT__words;
+                        printf("APF: the engine's words 60-71:"); for (int k = 60; k < 72; k++) printf(" %04x", ew[k]);
+                        printf(", the chain %u bits; reads before their pair was ready: %u\n", (unsigned)t->rootp->sim_port__DOT__u_core__DOT__u_state__DOT__clen_r,
+                               (unsigned)t->rootp->sim_port__DOT__u_core__DOT__u_pstate__DOT__dbg_late);
+                    }
+                    FILE *o = fopen(sv_file.c_str(), "wb");
+                    if (o) { fwrite(f.data(), 1, f.size(), o); fclose(o); }
+                    st_meta_out = sv_file + ".meta";
+                    while (!st_letgo) co_await clocks(16);
+                    if (c74 < st_letgo_c74 + opt.state_k74) co_await clocks((long)(st_letgo_c74 + opt.state_k74 - c74));
+                }
+                opt.bridge_clocks = pace;
+            }
+        }
+        // a Memory loaded: the file written, Savestate Load and its answer
+        if (opt.state_load >= 0 && !st_load_done && frame_no >= opt.state_load) {
+            st_load_done = true;
+            std::vector<uint8_t> f;
+            if (!slurp(opt.state_load_file, f)) { printf("APF: no file at %s\n", opt.state_load_file.c_str()); exit(2); }
+            st_loaded = f;
+            if (FILE *m = fopen((opt.state_load_file + ".meta").c_str(), "r")) {
+                unsigned long long a, b; if (fscanf(m, "letgo_c40 %llu turn_c40 %llu", &a, &b) == 2) { st_align = a; st_turn_a = b; } fclose(m);
+            }
+            int pace = opt.bridge_clocks; opt.bridge_clocks = opt.state_clocks;
+            printf("APF: loading %zu bytes at frame %d, %.1f us\n", f.size(), frame_no, sim_us()); fflush(stdout);
+            st_mode = 2; st_letgo = false;
+            if (st_align != ~0ull) t->t_ss_hold = 3;    // the settle held too: memcont keeps the SDRAM idle through it
+            for (size_t i = 0; i + 4 <= f.size(); i += 4) {
+                uint32_t w = (f[i] << 24) | (f[i + 1] << 16) | (f[i + 2] << 8) | f[i + 3];
+                BR_WR(0x50000000 + (uint32_t)i, w);
+            }
+            printf("APF: the file written by %.1f us, the load's FIFO at most %u pairs, %s\n", sim_us(),
+                   (unsigned)t->rootp->sim_port__DOT__u_core__DOT__u_file__DOT__dbg_fmax,
+                   t->rootp->sim_port__DOT__u_core__DOT__u_file__DOT__l_bad ? "a pair lost or out of order" : "none lost");
+            HOST_CMD(0x00A4, 1, 0, 0);
+            for (;;) { HOST_CMD(0x00A4, 0, 0, 0); if (host_result >= 2) break; co_await us(100); }
+            printf("APF: Savestate Load %s at %.1f us\n", host_result == 2 ? "ok" : "refused", sim_us()); fflush(stdout);
+            if (host_result == 2) {
+                if (st_align != ~0ull) st_find_e = true;    // state_tick chooses the turn
+                while (!st_letgo) co_await clocks(16);
+                if (c74 < st_letgo_c74 + opt.state_k74) co_await clocks((long)(st_letgo_c74 + opt.state_k74 - c74));
+            } else { t->t_ss_hold = 0; st_mode = 0; }
+            opt.bridge_clocks = pace;
         }
 
         uint32_t st;
@@ -636,6 +744,40 @@ static long main_ram(long fill) {
     }
     return n;
 }
+#ifdef SIM_PORT
+// a loaded file's main RAM against the SDRAM model's: each block the bitmap marks word for word, each other zero
+static void main_ram_vs_file() {
+    auto &m = t->rootp->sim_port__DOT__u_sdram__DOT__mem;
+    auto &f = st_loaded;
+    if (f.size() < 0x8800) return;
+    uint32_t mb = f[0x0D] >> 4, nb = 1088 + mb * 1024;
+    long bad = 0, shown = 0, j = 0;
+    for (uint32_t n = 0; n < nb; n++) {
+        bool marked = f[0x8000 + n / 8] >> (7 - n % 8) & 1;
+        if (n >= 1088) for (uint32_t o = 0; o < 512; o++) {
+            uint32_t w = (n - 1088) * 512 + o;
+            uint32_t idx = (((w >> 22) & 3) << 23) | (((w >> 9) & 0x1fff) << 10) | (w & 0x1ff);
+            uint16_t want = marked ? (f[0x8800 + j * 1024 + o * 2] << 8) | f[0x8800 + j * 1024 + o * 2 + 1] : 0;
+            if (m[idx] != want) { bad++; if (shown++ < 16) printf("state: main RAM %06x holds %04x, the file %04x (block %u, %s)\n", w * 2, m[idx], want, n, marked ? "marked" : "zero"); }
+        }
+        if (marked) j++;
+    }
+    printf("state: main RAM against the file: %ld words differ\n", bad);
+}
+static long main_ram_blocks() {
+    auto &m = t->rootp->sim_port__DOT__u_sdram__DOT__mem;
+    long n = 0;
+    for (uint32_t b = 0; b < 0x600000 / 512; b++) {
+        bool nz = false;
+        for (uint32_t w = b * 512; w < b * 512 + 512 && !nz; w++) {
+            uint32_t idx = (((w >> 22) & 3) << 23) | (((w >> 9) & 0x1fff) << 10) | (w & 0x1ff);
+            if (m[idx]) nz = true;
+        }
+        n += nz;
+    }
+    return n;
+}
+#endif
 
 // The boot ROM as it lies in the SDRAM model, against the file: says the loader worked.
 static void check_rom() {
@@ -672,7 +814,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P");
     exit(2);
 }
 
@@ -801,6 +943,93 @@ static void fork_tick() {
 }
 #endif
 
+// --state-save, --state-load: a save state's let-go, in the run that saved and in a loaded one. From there each
+// writes the same records as a fork's runs (trace_after.txt, times_after.txt, pcm_after.txt, sound_writes_after.txt,
+// and frames_after.txt numbered from the let-go), so tools/pocket/state_compare.py sets them side by side.
+static void state_tick() {
+    static int st_q;
+    {   // the file's own states, timed
+        static int fst_q = -1;
+        int fst = t->rootp->sim_port__DOT__u_core__DOT__u_file__DOT__st;
+        if (fst != fst_q && (st_mode || fst >= 9)) printf("state: the file's state %d at %.1f us\n", fst, sim_us());
+        fst_q = fst;
+    }
+    {   // the chain shifting out: clocks, shifts, ones
+        static long n_sh, n_one, n_pp; static int pp_q;
+        auto *r = t->rootp;
+        int pp = r->sim_port__DOT__u_core__DOT__u_state__DOT__pp_st;
+        static long n_sacc;
+        if (pp == 2 && pp_q != 2) printf("state: before the chain: drives %d %d, strobe %u, rap %d %d\n", r->sim_port__DOT__u_core__DOT__drv0_r, r->sim_port__DOT__u_core__DOT__drv1_r,
+                                          (unsigned)r->sim_port__DOT__u_core__DOT__strobe_t, r->sim_port__DOT__u_core__DOT__rap1, r->sim_port__DOT__u_core__DOT__rap2);
+        if (pp == 2 && n_pp < 14) printf("state: shift %ld: p_sh %d drv %d %d rap %d %d strobe %d sacc %04x pc %d\n", n_pp, r->sim_port__DOT__u_core__DOT__ss_p_sh,
+            r->sim_port__DOT__u_core__DOT__drv0_r, r->sim_port__DOT__u_core__DOT__drv1_r, r->sim_port__DOT__u_core__DOT__rap1, r->sim_port__DOT__u_core__DOT__rap2,
+            r->sim_port__DOT__u_core__DOT__strobe_img, r->sim_port__DOT__u_core__DOT__u_state__DOT__sacc, r->sim_port__DOT__u_core__DOT__u_state__DOT__pc);
+        if (pp == 2) { n_pp++; if (r->sim_port__DOT__u_core__DOT__u_state__DOT__sacc & 1) n_sacc++; if (r->sim_port__DOT__u_core__DOT__ss_p_sh) { n_sh++; if (r->sim_port__DOT__u_core__DOT__strobe_img) n_one++; } }
+        if (pp_q == 2 && pp != 2) printf("state: sacc's ones %ld\n", n_sacc);
+        if (pp_q == 2 && pp != 2) printf("state: the chain out: %ld clocks, %ld shifts, %ld ones; ld hold %d crst %d run %d mrst %d, the file's state %d, prst %06x\n", n_pp, n_sh, n_one,
+            r->sim_port__DOT__u_core__DOT__ld_hold, r->sim_port__DOT__u_core__DOT__ld_crst, r->sim_port__DOT__u_core__DOT__ld_run, r->sim_port__DOT__u_core__DOT__ld_mrst,
+            r->sim_port__DOT__u_core__DOT__u_file__DOT__st, t->t_ss_prst);
+        pp_q = pp;
+    }
+    int st = t->t_ss_status;
+    // A loaded run lets go on the E clock turn that stands where the saving run's did to clk_74a (every 3,367 clocks
+    // of 40 MHz the two clocks' phase repeats; the turns come every 40, so one turn in 134,680 is the one): its E
+    // phase found from the next turn, the turn chosen past the hold, the settle let go 2,000 clocks ahead and the
+    // frame's read on that clock alone
+    if (st_find_e && t->rootp->sim_port__DOT__u_core__DOT__ss_cpu_en2 && t->rootp->sim_port__DOT__u_core__DOT__u_state__DOT__ecnt == 9) {
+        st_find_e = false;
+        uint64_t e0 = c40 + 1, k = 0;
+        while ((e0 + 40 * k) % 3367 != st_turn_a % 3367) k++;
+        st_target = e0 + 40 * k;
+        while (st_target < c40 + ST_PERIOD * opt.state_hold_p) st_target += ST_PERIOD;
+    }
+    if (st_target && c40 + 2000 >= st_target) t->t_ss_hold &= 1;
+    if (st_target && c40 + 1 == st_target) { t->t_ss_hold = 0; st_target = 0; }
+    {   // a load's first clocks after its let-go: who has memcont's port and the bus
+        static int n_after = -1;
+        if (st_letgo && st_mode == 0 && n_after < 0 && opt.state_load >= 0) n_after = 0;
+        if (n_after >= 0 && n_after < 200) {
+            auto *r = t->rootp;
+            if (n_after % 4 == 0 || r->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__ram_rd)
+                printf("state: +%d mem %d bus %d ram_addr %06x rd %d t_abus %06x as %d dbus %04x\n", n_after, r->sim_port__DOT__u_core__DOT__st_mem,
+                       r->sim_port__DOT__u_core__DOT__st_bus, r->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__ram_addr << 1,
+                       r->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__ram_rd, t->t_abus, !t->t_asn, t->t_dbus);
+            n_after++;
+        }
+    }
+    {   // the frame's first read let go: the turn
+        static int fr_q;
+        int fr = t->rootp->sim_port__DOT__u_core__DOT__u_state__DOT__frame_read;
+        if (fr && !fr_q && st_mode) st_turn = c40;
+        fr_q = fr;
+    }
+    if (st_mode && st_q != 0 && st == 0 && !st_letgo) {
+        st_letgo = true; st_letgo_c40 = c40; st_letgo_c74 = c74;
+        printf("state: let go at %.1f us, frame %d, clock %llu\n", sim_us(), frame_no, (unsigned long long)c40);
+        if (st_mode == 2) main_ram_vs_file();
+        if (st_mode == 2 && st_align != ~0ull)
+            printf("state: the turn %s the saving run's against clk_74a, the let-go %llu clocks after it (the saving run's %llu)\n",
+                   st_turn % 3367 == st_turn_a % 3367 ? "stands as" : "does NOT stand as", (unsigned long long)(c40 - st_turn),
+                   (unsigned long long)(st_align - st_turn_a));
+        if (!st_meta_out.empty()) {
+            if (FILE *m = fopen(st_meta_out.c_str(), "w")) { fprintf(m, "letgo_c40 %llu turn_c40 %llu\n", (unsigned long long)c40, (unsigned long long)st_turn); fclose(m); }
+            st_meta_out.clear();
+        }
+        static bool after_open;             // the records from the first let-go on (a second save's doesn't start them again)
+        if (!after_open) {
+            after_open = true;
+            if (trace_f) { reopen(trace_f, opt.out + "/trace_after.txt", "w"); trace_n = 0; opt.trace_from = 0; }
+            reopen(pcm_f, opt.out + "/pcm_after.txt", "w");
+            reopen(snd_log_f, opt.out + "/sound_writes_after.txt", "w");
+            if (!times_f) times_f = fopen((opt.out + "/times_after.txt").c_str(), "w");
+            if (!frames_after_f) frames_after_f = fopen((opt.out + "/frames_after.txt").c_str(), "w");
+            letgo_c40 = c40; letgo_fs = now_fs; letgo_frame = frame_no; times_n = 0;
+        }
+        st_mode = 0; fflush(stdout);
+    }
+    st_q = st;
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     Verilated::randReset(0);
@@ -845,6 +1074,12 @@ int main(int argc, char **argv) {
         else if (a == "--fork-delay") opt.fork_delay = atoi(next());
         else if (a == "--fork-hold") opt.fork_hold = atoi(next());
         else if (a == "--fork-reset") opt.fork_reset = strtol(next(), nullptr, 16);
+        else if (a == "--state-save") { opt.state_save = atoi(next()); opt.state_save_file = next(); }
+        else if (a == "--state-resave") { opt.state_save2 = atoi(next()); opt.state_save2_file = next(); }
+        else if (a == "--state-resave-us") { opt.state_save2_us = atof(next()); opt.state_save2_file = next(); }
+        else if (a == "--state-load") { opt.state_load = atoi(next()); opt.state_load_file = next(); }
+        else if (a == "--state-pace") opt.state_clocks = atoi(next());
+        else if (a == "--state-hold") opt.state_hold_p = atoi(next());
         else if (a == "--fork-also") { std::string v = next(); size_t q = 0; while (q < v.size()) { opt.fork_also.push_back(strtol(v.c_str() + q, nullptr, 16)); q = v.find(',', q); if (q == std::string::npos) break; q++; } }
 #if VM_TRACE
         else if (a == "--vcd") { vcd_path = next(); vcd_from = atof(next()); vcd_to = atof(next()); Verilated::traceEverOn(true); }
@@ -871,6 +1106,10 @@ int main(int argc, char **argv) {
     {   // the init files are named from the translation's folder; the run's own paths are kept
         char *abs = realpath(opt.out.c_str(), nullptr);
         if (abs) { opt.out = abs; free(abs); }
+        char cwd[4096];
+        if (getcwd(cwd, sizeof cwd))
+            for (std::string *f : {&opt.state_save_file, &opt.state_save2_file, &opt.state_load_file})
+                if (!f->empty() && (*f)[0] != '/') *f = std::string(cwd) + "/" + *f;
         if (const char *gen = getenv("X68K_SIM_GEN")) if (chdir(gen)) { perror(gen); return 2; }
     }
     t = new Top;
@@ -961,6 +1200,7 @@ int main(int argc, char **argv) {
                 bus_tick();
 #ifdef SIM_PORT
                 if (opt.state_fork >= 0) fork_tick();
+                if (opt.state_save >= 0 || opt.state_load >= 0 || opt.state_save2 >= 0 || opt.state_save2_us >= 0) state_tick();
 #endif
                 if (io_log_f && t->t_fd != fd_q) { fd_q = t->t_fd; fprintf(io_log_f, "%d fd %03x %.6f\n", frame_no, fd_q, now_fs * 1e-15); }
 #ifdef SIM_PORT

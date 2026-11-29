@@ -128,6 +128,7 @@ port(
 
 	initdone	:out std_logic;
 	mclr_req	:in std_logic	:='0';
+	mclr_stop	:in std_logic	:='0';
 	mclr_busy	:out std_logic;
 	ss_settle	:in std_logic	:='0';
 	ss_settled	:out std_logic;
@@ -336,6 +337,7 @@ port(
 
 	ini_end	:out std_logic;
 	mclr_req	:in std_logic	:='0';
+	mclr_stop	:in std_logic	:='0';
 	mclr_busy	:out std_logic;
 	ss_settle	:in std_logic	:='0';
 	ss_settled	:out std_logic;
@@ -515,6 +517,7 @@ begin
 
 		ini_end	=>cache_inidone,
 		mclr_req	=>mclr_req,
+		mclr_stop	=>mclr_stop,
 		mclr_busy	=>mclr_busy,
 		ss_settle	=>ss_settle,
 		ss_settled	=>ss_settled,

@@ -19,7 +19,7 @@ port(
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
 	rstn	:in std_logic;
-	-- a save state's chain while frozen (SAVESTATES.md, the ports): ss_si into the prescaler, then the
+	-- a save state's chain while frozen (rtl/state/x68k_state.sv, the parts' ports): ss_si into the prescaler, then the
 	-- TI edge, the pulse mode's last value, the counter, the state and INT, which is ss_so; crstn resets
 	-- what the chain carries alone (the simulation's part reset; '1' in a build)
 	ss_sh	:in std_logic := '0';

@@ -130,6 +130,7 @@ port(
 
 	ini_end	:out std_logic;
 	mclr_req	:in std_logic	:='0';	-- the machine in reset: main RAM is filled with zeros
+	mclr_stop	:in std_logic	:='0';	-- a fill under way given up (a save state's load writes RAM whole)
 	mclr_busy	:out std_logic;			-- the fill under way: the 68000 kept in its reset
 	ss_settle	:in std_logic	:='0';	-- a save state's settle: see sset_act
 	ss_settled	:out std_logic;
@@ -343,6 +344,7 @@ constant MCLR_BWTOP	:std_logic_vector(awidth-brsize-1 downto 0)	:=conv_std_logic
 signal	mclr_run	:std_logic;
 signal	mclr_ptr	:std_logic_vector(awidth-9 downto 0);
 signal	mreq_l,mreq_s,mreq_d	:std_logic;
+signal	mstop_l,mstop_s	:std_logic;
 -- A save state's settle, the same in the run that saved and the run that loaded: the CPU's write buffer
 -- written out, the read caches and their order emptied, the buffers' blocks forgotten, and then the RAM
 -- held idle, no refresh either, until ss_settle falls; then the refresh count starts again from the top.
@@ -712,7 +714,7 @@ begin
 			aborted<='0';
 			mclr_run<='1';
 			mclr_ptr<=(others=>'0');
-			mreq_l<='0'; mreq_s<='0'; mreq_d<='0';
+			mreq_l<='0'; mreq_s<='0'; mreq_d<='0'; mstop_l<='0'; mstop_s<='0';
 			sset_l<='0'; sset_s<='0'; sset_done<='0'; csel_sreset<='0';
 			--swren<='0';
 			--lwren<='0';
@@ -1363,6 +1365,14 @@ begin
 				-- write buffer dropped if it holds main RAM, and the read caches emptied, as they are
 				-- again when the fill ends
 				mreq_l<=mclr_req; mreq_s<=mreq_l; mreq_d<=mreq_s;
+				mstop_l<=mclr_stop; mstop_s<=mstop_l;
+				if(mstop_s='1' and mreq_s='0' and mclr_run='1')then
+					mclr_run<='0';
+					for i in 0 to brblocks-1 loop
+						braddr(i)<=(others=>'1');
+						brcache_clr(i)<='1';
+					end loop;
+				end if;
 				if(mreq_s='1')then
 					mclr_run<='1';
 					mclr_ptr<=(others=>'0');

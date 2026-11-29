@@ -246,6 +246,37 @@ port(
 	ss_pwr      :in std_logic := '0';
 	ss_pd       :in std_logic_vector(15 downto 0) := (others=>'0');
 	ss_pq       :out std_logic_vector(15 downto 0);
+	-- the save state's file (rtl/state/x68k_file.sv): the machine's memories through ports of their own,
+	-- the I/O window's bus, the writes the program makes there, and the machine reset for a load
+	ss_mrst     :in std_logic := '0';	-- the machine reset alone: not the CPU's, not main RAM's clear
+	ss_mclr_stop:in std_logic := '0';	-- a main RAM clear under way given up: a load fills what it doesn't write
+	ss_mready   :out std_logic;		-- the machine out of its own reset (boot ROM in, disk emulator ready, RAM cleared)
+	ss_iowait   :out std_logic;		-- an I/O register's write not yet taken (the FM chip's)
+	-- main RAM (000000-5FFFFF), TVRAM (700000-73FFFF) and GVRAM (740000-77FFFF), word addresses, as
+	-- memcont and the VRAM ports see them: theirs while ss_mem is high, which waits for ss_mfree
+	ss_mem      :in std_logic := '0';
+	ss_ma       :in std_logic_vector(22 downto 0) := (others=>'0');
+	ss_mwd      :in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_mrd      :in std_logic := '0';
+	ss_mwr      :in std_logic_vector(1 downto 0) := "00";
+	ss_mq       :out std_logic_vector(15 downto 0);
+	ss_mack     :out std_logic;
+	ss_mfree    :out std_logic;		-- no access of the machine's own at memcont's port (the boot ROM's load)
+	-- the bus, while ss_bus is high: abus, dbus and the strobes the engine's, the memories and registers
+	-- answering at their own decode; ss_bce clocks the memories' writes while the machine is frozen.
+	-- SRAM (ED0000-ED3FFF) by its RAM's own port, in the CPU's byte order
+	ss_bus      :in std_logic := '0';
+	ss_bce      :in std_logic := '0';
+	ss_ba       :in std_logic_vector(23 downto 0) := (others=>'0');
+	ss_bwd      :in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_brd      :in std_logic := '0';
+	ss_bwr      :in std_logic_vector(1 downto 0) := "00";
+	ss_bq       :out std_logic_vector(15 downto 0);
+	-- the bus's write strobes, as the write shadow takes them on the machine's clock enable
+	ss_ta       :out std_logic_vector(23 downto 0);
+	ss_td       :out std_logic_vector(15 downto 0);
+	ss_twr      :out std_logic_vector(1 downto 0);
+	ss_trd      :out std_logic;
 
 	vis_mem     :in std_logic_vector(3 downto 0) := "0000"
 );
@@ -282,7 +313,7 @@ constant MFP_CLEN :integer := 176;	-- 143, then the keyboard controller's 33
 constant VID_CLEN :integer := 50;
 constant CRTC_CLEN :integer := 95;
 constant PCM_CLEN :integer := 64;
-constant SYS_CLEN :integer := 36 + 21 + 10 + 7;	-- the PPI, INTcont, IOcont, contcont (context+5)
+constant SYS_CLEN :integer := 36 + 21 + 13 + 4 + 7;	-- the PPI, INTcont, IOcont, the DMAC's interrupt delay, contcont (context+5)
 constant OPM_CLEN :integer := 22 + 38;			-- IKAOPM's timing generator, its timers
 constant SCC_CLEN :integer := 48;
 constant FDC_CLEN :integer := 16 + 116 + 1 + 2 + 134 + 4 + 84 + 4*24 + 61 + 99 + 4;	-- fdc_mister's six processes, seekcont, the four heads, the emulator's two, the latches
@@ -302,6 +333,9 @@ signal	b_rwn	:std_logic;
 signal	b_ack	:std_logic;
 signal	b_rd,b_rdn	:std_logic;
 signal	b_wr,b_wrn	:std_logic_vector(1 downto 0);
+signal	mm_b_rd	:std_logic;						-- X68mmapCV's, before the save state's bus
+signal	mm_b_wr	:std_logic_vector(1 downto 0);
+signal	mem_ce	:std_logic;						-- the memories' writes: the machine's, or the save state's
 -- for mpu
 signal	mpu_addr	:std_logic_vector(23 downto 0);
 signal	mpu_od		:std_logic_vector(15 downto 0);
@@ -337,6 +371,12 @@ signal	ram_rmw	:std_logic_vector(1 downto 0);
 signal	ram_rmwmask	:std_logic_vector(15 downto 0);
 signal	ram_ack	:std_logic;
 signal	mem_ram_ack	:std_logic;
+signal	mm_ram_addr	:std_logic_vector(22 downto 0);	-- X68mmapCV's, before the save state's port
+signal	mm_ram_wdat	:std_logic_vector(15 downto 0);
+signal	mm_ram_rd	:std_logic;
+signal	mm_ram_wr	:std_logic_vector(1 downto 0);
+signal	mm_ram_rmw	:std_logic_vector(1 downto 0);
+signal	mm_ram_ack	:std_logic;
 signal	sdram_ram_rd	:std_logic;
 signal	sdram_ram_wr	:std_logic_vector(1 downto 0);
 signal	sdram_ram_rmw	:std_logic_vector(1 downto 0);
@@ -367,6 +407,9 @@ signal	IVECT5	:std_logic_vector(7 downto 0);
 signal	INT4	:std_logic;
 signal	IVECT4	:std_logic_vector(7 downto 0);
 signal	INT3	:std_logic;
+signal	i3fifo	:std_logic_vector(2 downto 0);		-- the DMAC's interrupt, three clock enables late
+signal	ss_so_i3	:std_logic;
+signal	ss_so_fdlat, ss_so_mmap	:std_logic;
 signal	dma_int	:std_logic;
 signal	IACK3	:std_logic;
 signal	IVECT3	:std_logic_vector(7 downto 0);
@@ -1157,6 +1200,7 @@ port(
 
 	initdone	:out std_logic;
 	mclr_req	:in std_logic	:='0';
+	mclr_stop	:in std_logic	:='0';
 	mclr_busy	:out std_logic;
 	ss_settle	:in std_logic	:='0';
 	ss_settled	:out std_logic;
@@ -1468,6 +1512,9 @@ port(
 	mon			:out std_logic;
 	sclk		:in std_logic;
 	sys_ce      :in std_logic := '1';
+	ss_sh		:in std_logic := '0';
+	ss_si		:in std_logic := '0';
+	ss_so		:out std_logic;
 	rstn		:in std_logic
 );
 end component;
@@ -2968,7 +3015,8 @@ begin
 	-- main RAM filled with zeros while the machine is in reset, the 68000 held until the fill ends
 	mclr_req<=not (plllock and rstn and pwr_rstn);
 	cpu_rstn<=plllock and rstn and pwr_rstn and ldr_done and dem_initdone and (not inj_busy) and (not mclr_busy);
-	srstn<=cpu_rstn and (mpu_reset_n or ss_own);
+	srstn<=cpu_rstn and (mpu_reset_n or ss_own) and not ss_mrst;
+	ss_mready<=cpu_rstn;
 	vid_rstn<=plllock and pwr_rstn and ram_inidone;
 
 	pwr	:pwrcont  port map(
@@ -3224,11 +3272,29 @@ begin
 	ss_pen_fd<=ss_pen and ss_pa(8);
 	ss_pq<=ss_pq_fd when ss_pa(8)='1' else ss_pq_dma;
 
-	i3delay	:delayer generic map(3)port map(dma_int,INT3,sysclk,sys_ce,srstn);
+	-- upstream's delayer, here so a save state's chain can take it (4 bits, after IOcont's): a loaded
+	-- run's own would reach the interrupt controller at the let-go
+	process(sysclk)begin
+		if rising_edge(sysclk) then
+			if(srstn='0' or ss_prst(12)='1')then
+				i3fifo<=(others=>'0');
+				INT3<='0';
+			elsif(ss_sh='1')then
+				i3fifo<=i3fifo(1 downto 0) & ss_so_io;
+				INT3<=i3fifo(2);
+			elsif(sys_ce='1')then
+				INT3<=i3fifo(0);
+				i3fifo<=dma_int & i3fifo(2 downto 1);
+			end if;
+		end if;
+	end process;
+	ss_so_i3<=INT3;
 
-	abus<=	dma_addr when dma_bconte='1' else int_addr;
+	abus<=	ss_ba when ss_bus='1' else
+			dma_addr when dma_bconte='1' else int_addr;
 
-	dbus<=	dma_odat			when dma_doe='1' else
+	dbus<=	ss_bwd				when ss_bus='1' and ss_bwr/="00" else
+			dma_odat			when dma_doe='1' else
 			mpu_od				when mpu_oe='1' and dma_bconte='0' else
 			m_odat				when m_doe='1' else
 			nv_rdat				when nv_doe='1' else
@@ -3280,8 +3346,8 @@ begin
 		m_rw	=>b_rwn,
 		m_ack	=>m_ack,
 		
-		b_rd	=>b_rd,
-		b_wr	=>b_wr,
+		b_rd	=>mm_b_rd,
+		b_wr	=>mm_b_wr,
 		
 		--buserr	=>buserr,
 		--iackbe	=>iackbe,
@@ -3297,14 +3363,14 @@ begin
 		gfxbuf	=>vr_GFXBUF,
 		rcpybusy=>vr_rcpybusy,
 		
-		ram_addr	=>ram_addr,
+		ram_addr	=>mm_ram_addr,
 		ram_rdat	=>ram_rdat,
-		ram_wdat	=>ram_wdat,
-		ram_rd		=>ram_rd,
-		ram_wr		=>ram_wr,
-		ram_rmw		=>ram_rmw,
+		ram_wdat	=>mm_ram_wdat,
+		ram_rd		=>mm_ram_rd,
+		ram_wr		=>mm_ram_wr,
+		ram_rmw		=>mm_ram_rmw,
 		ram_rmwmask	=>ram_rmwmask,
-		ram_ack		=>ram_ack,
+		ram_ack		=>mm_ram_ack,
 		
 		ldr_addr	=>ldr_addr,
 		ldr_wdat	=>ldr_wdat,
@@ -3319,10 +3385,37 @@ begin
 		min			=>mmap_min,
 		sclk		=>sysclk,
 		sys_ce      =>sys_ce,
+		ss_sh		=>ss_sh,
+		ss_si		=>ss_so_fdlat,
+		ss_so		=>ss_so_mmap,
 		rstn		=>srstn
 );
 	b_rdn<=not b_rd;
 	b_wrn<=not b_wr;
+
+	-- the save state's file: the bus and memcont's port taken by the engine (rtl/state/x68k_file.sv).
+	-- SRAM goes by its RAM's own port, so the bus's strobes don't reach it
+	b_rd<=	'0' when ss_bus='1' and nv_ce='1' else
+			ss_brd when ss_bus='1' else mm_b_rd;
+	b_wr<=	"00" when ss_bus='1' and nv_ce='1' else
+			ss_bwr when ss_bus='1' else mm_b_wr;
+	mem_ce<=sys_ce or ss_bce;
+	ss_bq<=	(sh_ram_q_a(7 downto 0) & sh_ram_q_a(15 downto 8)) when nv_ce='1' else dbus;
+	ss_iowait<=iowait;
+	ss_ta<=abus;
+	ss_td<=dbus;
+	ss_twr<=b_wr;
+	ss_trd<=b_rd;
+
+	ram_addr<=	ss_ma when ss_mem='1' else mm_ram_addr;
+	ram_wdat<=	ss_mwd when ss_mem='1' else mm_ram_wdat;
+	ram_rd<=	ss_mrd when ss_mem='1' else mm_ram_rd;
+	ram_wr<=	ss_mwr when ss_mem='1' else mm_ram_wr;
+	ram_rmw<=	"00" when ss_mem='1' else mm_ram_rmw;
+	mm_ram_ack<=ram_ack and not ss_mem;
+	ss_mack<=	ram_ack and ss_mem;
+	ss_mq<=		ram_rdat;
+	ss_mfree<=	'1' when mm_ram_rd='0' and mm_ram_wr="00" and mm_ram_rmw="00" else '0';
 
 	
 	ram_addrw<="0" & ram_addr;
@@ -3471,6 +3564,7 @@ begin
 
 		initdone	=>ram_inidone,
 		mclr_req	=>mclr_req,
+		mclr_stop	=>ss_mclr_stop,
 		mclr_busy	=>mclr_busy,
 		ss_settle	=>ss_settle,
 		ss_settled	=>ss_settled,
@@ -3772,7 +3866,7 @@ begin
 		sclk	=>sysclk,
 		sys_ce  =>sys_ce,
 		ss_sh	=>ss_sh,
-		ss_si	=>ss_so_io,
+		ss_si	=>ss_so_i3,
 		ss_so	=>ss_so_cont,
 		ss_rst	=>ss_prst(12),
 		srstn	=>vid_rstn
@@ -4211,7 +4305,7 @@ begin
 		HRES	=>spreg_HRES,
 
 		sclk	=>sysclk,
-		sys_ce  =>sys_ce,
+		sys_ce  =>mem_ce,
 		vclk	=>sprclk,
 		vid_ce  =>vid_ce,
 		hcomp	=>spr_hcomp,
@@ -4238,7 +4332,7 @@ begin
 		bg_PAT	=>bg_PAT,
 		
 		sclk	=>sysclk,
-		sys_ce  =>sys_ce,
+		sys_ce  =>mem_ce,
 		vclk	=>sprclk,
 		vid_ce  =>vid_ce,
 		rstn	=>srstn
@@ -4259,17 +4353,17 @@ begin
 		palout	=>tpal_pdat,
 		
 		sclk	=>sysclk,
-		sys_ce  =>sys_ce,
+		sys_ce  =>mem_ce,
 		vclk	=>vidclk,
 		vid_ce  =>vid_ce,
 		rstn	=>srstn
 	);
 	
-	process(sysclk,rstn,sys_ce)begin
+	process(sysclk,rstn,mem_ce)begin
 		if(rstn='0')then
 			tpal0_pdat<=(others=>'0');
 			gpal0_pdat<=(others=>'0');
-		elsif(sysclk' event and sysclk='1' and sys_ce = '1')then
+		elsif(sysclk' event and sysclk='1' and mem_ce = '1')then
 			if(tpal_cs='1' and abus(8 downto 1)="00000000")then
 				if(b_wr(1)='1')then
 					tpal0_pdat(15 downto 8)<=dbus(15 downto 8);
@@ -4302,7 +4396,7 @@ begin
 		palout	=>spal_pdat,
 		
 		sclk	=>sysclk,
-		sys_ce  =>sys_ce,
+		sys_ce  =>mem_ce,
 		vclk	=>vidclk,
 		vid_ce  =>vid_ce,
 		rstn	=>srstn
@@ -4334,7 +4428,7 @@ begin
 		palout2_odd=>gpal2_odd_pdat,
 		
 		sclk	=>sysclk,
-		sys_ce  =>sys_ce,
+		sys_ce  =>mem_ce,
 		vclk	=>vidclk,
 		vid_ce  =>vid_ce,
 		rstn	=>srstn
@@ -4484,7 +4578,8 @@ begin
 			end if;
 		end if;
 	end process;
-	ss_so <= fd_eject_latch(1);
+	ss_so_fdlat <= fd_eject_latch(1);
+	ss_so <= ss_so_mmap;		-- the memory map's IPL flag last
 	pFDEJECTED <= fd_eject_latch;
 	pFDEJECTCMD <= FDC_eject(1 downto 0);
 
@@ -4680,7 +4775,7 @@ begin
 		ss_rst	=>ss_prst(4),
 		ss_kbrst =>ss_prst(8)
 	);
-	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN + PCM_CLEN + SYS_CLEN + OPM_CLEN + SCC_CLEN + FDC_CLEN;
+	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN + PCM_CLEN + SYS_CLEN + OPM_CLEN + SCC_CLEN + FDC_CLEN + 1;	-- and the IPL flag
 	
 	scc_u	:scc generic map(
 		CLKCYC	=>SCFREQ
@@ -5367,13 +5462,17 @@ begin
 
 	xdf_pFDMOTOR <= FD_MOTOR;
 
-	sh_ram_addr_a    <= ("00" & inj_cnt(10 downto 0)) when inj_busy='1' else
+	sh_ram_addr_a    <= ss_ba(13 downto 1) when ss_bus='1' and nv_ce='1' else
+	                    ("00" & inj_cnt(10 downto 0)) when inj_busy='1' else
 	                    xdf_sram_ram_addr_a when disk_mode='1' else d88_sram_ram_addr_a;
-	sh_ram_data_a    <= inj_rom_q(15 downto 0) when inj_busy='1' else
+	sh_ram_data_a    <= (ss_bwd(7 downto 0) & ss_bwd(15 downto 8)) when ss_bus='1' and nv_ce='1' else
+	                    inj_rom_q(15 downto 0) when inj_busy='1' else
 	                    xdf_sram_ram_data_a when disk_mode='1' else d88_sram_ram_data_a;
-	sh_ram_byteena_a <= inj_rom_q(17 downto 16) when inj_busy='1' else
+	sh_ram_byteena_a <= (ss_bwr(0) & ss_bwr(1)) when ss_bus='1' and nv_ce='1' else
+	                    inj_rom_q(17 downto 16) when inj_busy='1' else
 	                    xdf_sram_ram_byteena_a when disk_mode='1' else d88_sram_ram_byteena_a;
-	sh_ram_wren_a    <= inj_wren when inj_busy='1' else
+	sh_ram_wren_a    <= (ss_bce and (ss_bwr(1) or ss_bwr(0))) when ss_bus='1' and nv_ce='1' else
+	                    inj_wren when inj_busy='1' else
 	                    xdf_sram_ram_wren_a when disk_mode='1' else d88_sram_ram_wren_a;
 	sh_ram_q_b <= (others=>'0');
 	sram_shared	:sramram_dc port map(

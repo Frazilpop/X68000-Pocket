@@ -50,7 +50,7 @@ module sim_port (
   input  wire        t_ss_save, t_ss_load, t_ss_go,
   output wire [1:0]  t_ss_status,
   input  wire [23:0] t_ss_prst,
-  input  wire        t_ss_hold,
+  input  wire [1:0]  t_ss_hold,
   output reg  [15:0] gv_busy_peak,
   output reg  [15:0] gv_busy_line,
   output reg  [7:0]  gv_wait_peak

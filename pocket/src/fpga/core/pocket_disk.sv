@@ -38,6 +38,8 @@
 // them waits: a request isn't taken, and a read the card has answered isn't poured until the hold is over.
 // A card command under way goes on (the Pocket answers when it will), so the clean point never waits on
 // the card; `taking` says a handshake is about to start or is under way, which it does wait for.
+// A LOAD puts another session's emulator in place, so a read under way for the one it replaces
+// finishes its card command and pours nothing (`drop`, until the next is taken).
 //
 // This runs on clk (40 MHz), the FDC's clock; the window's other side, on clk_74a, is the bridge's.
 
@@ -94,6 +96,7 @@ module pocket_disk (
     output reg         mist_buffwr,
 
     input  wire        hold,            // a save state's freeze: no sector passes to or from the FDC
+    input  wire        drop,            // pulse: a save state's load: a sector being fetched goes nowhere
     output wire        taking,          // a sector passing to or from the FDC, or about to
     output wire        busy,            // a sector in hand: not the moment to stop the machine
     output reg         err,             // sticky: a command came back with an error
@@ -148,6 +151,7 @@ module pocket_disk (
     reg        any_disk;
     reg [3:0]  sc_e, sc_k;              // the directory entry, the character of its name
     reg [1:0]  sc_ph;
+    reg        dropping = 1'b0;
 
     // the name as a directory entry has it: eight characters, space-padded, and the extension
     function automatic [7:0] human_ch(input [3:0] k);
@@ -189,6 +193,8 @@ module pocket_disk (
             if (&tick) sector_t <= sector_t + 16'd1;
             if (ldr_done && sector_t > sector_peak) sector_peak <= sector_t;
         end
+        if (drop) dropping <= 1'b1;
+        if (st == S_IDLE && !drop) dropping <= 1'b0;
         if (t_done && t_err != 3'd0) err <= 1'b1;
         if (diag_clr) err <= 1'b0;
 
@@ -356,7 +362,10 @@ module pocket_disk (
             end
 
             S_RD_LOW: if (!t_done) st <= S_RD_HIGH;
-            S_RD_HIGH: if (t_done && !hold) begin
+            S_RD_HIGH: if (t_done && (dropping || drop)) begin
+                t_read <= 1'b0;
+                st     <= S_IDLE;
+            end else if (t_done && !hold) begin
                 t_read         <= 1'b0;
                 mist_ack[unit] <= 1'b1;
                 n              <= 13'd0;

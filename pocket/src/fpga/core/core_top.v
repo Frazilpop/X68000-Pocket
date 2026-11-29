@@ -21,6 +21,7 @@
 //
 //   0x20000000-   save file, the machine's 16 KB of SRAM     pocket_sram_slot
 //   0x40000000-   the 4 KB window disks and boot ROM use     pocket_disk
+//   0x50000000-   a save state's file (Memories, Sleep)      pocket_state
 //   0xF1000000-   Core Settings (interact.json)              below
 //   0xF8000000-   APF command bridge                         core_bridge_cmd
 //
@@ -245,7 +246,7 @@ input   wire    [15:0]  cont4_trig
     , input  wire           t_ss_save, t_ss_load, t_ss_go
     , output wire    [1:0]  t_ss_status
     , input  wire   [23:0]  t_ss_prst         // parts reset alone, in a fork's loaded run
-    , input  wire           t_ss_hold         // the let-go held, in a fork's saving run
+    , input  wire    [1:0]  t_ss_hold         // the let-go held, in a fork's saving run or a loaded run (x68k_state p_hold)
 `endif
 
 );
@@ -335,6 +336,7 @@ synch_3 s_rstn40 (.i(reset_n), .o(reset_n_40), .clk(clk40), .rise(), .fall());
 wire [31:0] cmd_bridge_rd_data;
 wire [31:0] nv_bridge_rd;
 wire [31:0] win_bridge_rd;
+wire [31:0] st_bridge_rd;
 
 wire        osnotify_inmenu;                //   APF's menu open (core_bridge_cmd, clk_74a)
 reg         diag_74  = 1'b0;
@@ -364,6 +366,7 @@ always @(posedge clk_74a) begin
     casez (bridge_addr)
     32'h2???????: bridge_rd_data <= nv_bridge_rd;
     32'h4???????: bridge_rd_data <= win_bridge_rd;
+    32'h5???????: bridge_rd_data <= st_bridge_rd;
     32'hF1000014: bridge_rd_data <= {31'd0, diag_74};
     32'hF1000020: bridge_rd_data <= {29'd0, drv0_74};
     32'hF1000024: bridge_rd_data <= {29'd0, drv1_74};
@@ -401,22 +404,24 @@ wire     [31:0] rtc_date_bcd;
 wire     [31:0] rtc_time_bcd;
 wire            rtc_valid;
 
-wire            savestate_supported   = 1'b0;
-wire    [31:0]  savestate_addr        = 32'd0;
-wire    [31:0]  savestate_size        = 32'd0;
-wire    [31:0]  savestate_maxloadsize = 32'd0;
+// Save states (pocket_state, rtl/state): the size is each save's, set at its Start (the blocks of the
+// machine's memories that aren't zero); a load takes up to 12 MB of main RAM with every block sent.
+wire            savestate_supported   = 1'b1;
+wire    [31:0]  savestate_addr        = 32'h5000_0000;
+wire    [31:0]  savestate_size;
+wire    [31:0]  savestate_maxloadsize = 32'h00D1_8800;
 
 wire            savestate_start;
-wire            savestate_start_ack   = 1'b0;
-wire            savestate_start_busy  = 1'b0;
-wire            savestate_start_ok    = 1'b0;
-wire            savestate_start_err   = 1'b0;
+wire            savestate_start_ack;
+wire            savestate_start_busy;
+wire            savestate_start_ok;
+wire            savestate_start_err;
 
 wire            savestate_load;
-wire            savestate_load_ack    = 1'b0;
-wire            savestate_load_busy   = 1'b0;
-wire            savestate_load_ok     = 1'b0;
-wire            savestate_load_err    = 1'b0;
+wire            savestate_load_ack;
+wire            savestate_load_busy;
+wire            savestate_load_ok;
+wire            savestate_load_err;
 
 wire            t_read, t_write;            //   clk40, held; pocket_disk
 wire    [15:0]  t_id;
@@ -582,14 +587,22 @@ reg   [3:0] div_snd2 = 4'd0;
 // Pause: the machine stands still while the Pocket's own menu is open, once a disk command has
 // finished. The picture goes black in the scan-out, whose timing runs on.
 wire  disk_busy, disk_taking;
-wire  pause = inmenu & ~disk_busy;
-wire  ss_freeze;
+wire  ss_busy;                               // a save state under way: the menu's pause lifted
+wire  pause = inmenu & ~disk_busy & ~ss_busy;
+wire  ss_frz_eng;                            // x68k_state's freeze: the shell's timers stand still
+wire  ld_run;                                // a load's replay: the machine let run under it
+wire  ss_freeze = ss_frz_eng & ~ld_run;      // the machine's
 
+// A save state's let-go comes on the 68000's E clock's turn, whose phase to these free-running
+// dividers is the run's own (it stops in every pause); so on that clock, in the run that saved and in a
+// loaded one alike, the sound chips' dividers are set to where they start, and the machine stands the
+// same to its CPU after a load (div_sys's phase is the E clock's own)
+wire  ss_turn;
 always @(posedge clk40) begin
     div_sys  <= div_sys + 2'd1;
-    div_snd  <= (div_snd == 4'd4)  ? 4'd0 : div_snd + 4'd1;
-    div_snd2 <= (div_snd2 == 4'd9) ? 4'd0 : div_snd2 + 4'd1;
-    div_opm  <= (div_opm == 5'd19) ? 5'd0 : div_opm + 5'd1;
+    div_snd  <= (div_snd == 4'd4  || ss_turn) ? 4'd0 : div_snd + 4'd1;
+    div_snd2 <= (div_snd2 == 4'd9 || ss_turn) ? 4'd0 : div_snd2 + 4'd1;
+    div_opm  <= (div_opm == 5'd19 || ss_turn) ? 5'd0 : div_opm + 5'd1;
 
     // a save state's freeze stops the machine but not the CPU, which runs the engine's code meanwhile
     opm_ce_r[0] <= (div_snd2 == 4'd9) & ~pause & ~ss_freeze;
@@ -623,25 +636,36 @@ end
 // frame, and A flipped every frame would look to it held or never pressed, while chorensa, which
 // reads all through a frame, fires as fast either way (MAME, shots on screen). The 6-button pads have
 // R as a button of their own, so there it is that.
-wire [15:0] k1, k2;
-synch_3 #(.WIDTH(16)) s_k1 (.i(cont1_key[15:0]), .o(k1), .clk(clk40), .rise(), .fall());
-synch_3 #(.WIDTH(16)) s_k2 (.i(cont2_key[15:0]), .o(k2), .clk(clk40), .rise(), .fall());
+//
+// While the Pocket's menu is open the machine sees the keys as they were when it opened: a save state
+// made from the menu lets the machine run on to its clean point, and the menu's own presses would
+// otherwise reach the game and the keyboard.
+wire [15:0] k1_p, k2_p;
+synch_3 #(.WIDTH(16)) s_k1 (.i(cont1_key[15:0]), .o(k1_p), .clk(clk40), .rise(), .fall());
+synch_3 #(.WIDTH(16)) s_k2 (.i(cont2_key[15:0]), .o(k2_p), .clk(clk40), .rise(), .fall());
+reg  [15:0] k1_h = 16'd0, k2_h = 16'd0;
+always @(posedge clk40) if (!inmenu) begin k1_h <= k1_p; k2_h <= k2_p; end
+wire [15:0] k1 = inmenu ? k1_h : k1_p;
+wire [15:0] k2 = inmenu ? k2_h : k2_p;
 
-wire  machine_rst = ~pll_locked_40 | ~reset_n_40 | host_rst;
+wire  st_abort;                              // a load that stopped short: the machine starts again
+wire  machine_rst = ~pll_locked_40 | ~reset_n_40 | host_rst | st_abort;
 wire  str_a, str_b;
 // The shell's part of the save state's chain, after pocket_kbd's: whether a strobe came in the last
 // second (strobe_t is set back to a full second on a load: the program strobes again long before it
-// runs out) and the rapid shot's phases. While the chain shifts the PPI's port C moves with it, so
-// the strobe is heeded only outside the freeze.
+// runs out) and the rapid shot's phases, then the drives' files and the swap's and the sync's timers
+// (below). While the chain shifts the PPI's port C moves with it, so the strobe is heeded only
+// outside the freeze.
 wire  shl_sh, shl_cap, shl_com, shl_si, shl_rst;
 wire  shl_so;
+wire  drv_ss_so;
 reg   strobe_img = 1'b0;
 reg   [25:0] strobe_t = 26'd0;               // clocks left of the second since a strobe was high
 always @(posedge clk40) begin
     if (machine_rst || shl_rst) strobe_t <= 26'd0;
     else if (shl_com) strobe_t <= strobe_img ? 26'd40000000 : 26'd0;
-    else if ((str_a | str_b) && !ss_freeze) strobe_t <= 26'd40000000;
-    else if (strobe_t != 26'd0 && !ss_freeze) strobe_t <= strobe_t - 26'd1;
+    else if ((str_a | str_b) && !ss_frz_eng) strobe_t <= 26'd40000000;
+    else if (strobe_t != 26'd0 && !ss_frz_eng) strobe_t <= strobe_t - 26'd1;
 end
 wire  strobed = strobe_t != 26'd0;
 wire [1:0] pad_kind = (pad_type == 3'd0) ? (strobed ? 2'd1 : 2'd0) :
@@ -657,7 +681,7 @@ always @(posedge clk40) begin
     if (!k1[9]) rap1 <= 2'd0;
     if (!k2[9]) rap2 <= 2'd0;
     if (shl_cap) strobe_img <= strobed;
-    if (shl_sh) {strobe_img, rap1, rap2} <= {rap1, rap2, shl_si};
+    if (shl_sh) {strobe_img, rap1, rap2} <= {rap1, rap2, drv_ss_so};
     if (shl_rst) begin rap1 <= 2'd0; rap2 <= 2'd0; strobe_img <= 1'b0; end
 end
 assign shl_so = strobe_img;
@@ -697,7 +721,7 @@ assign shl_rst  = 1'b0;
 pocket_kbd u_kbd (
     .clk      (clk40),
     .ce       (sys_ce_r),
-    .rst      (machine_rst),
+    .rst      (machine_rst | ld_hold),
     .keys     ({ky & set_yn, kx & set_yn, ky & set_12, kx & set_12, kl, ky & set_sr, kx & set_sr, k2[15], k1[15]}),
     .host_clk (kbd_hclk),
     .host_dat (kbd_hdat),
@@ -804,6 +828,8 @@ reg  [1:0]  fd_sync = 2'b00;
 reg  [7:0]  mounts0 = 8'd0, mounts1 = 8'd0;  // drive changes made, for the overlay
 assign drv0_q = drv0_r;
 assign drv1_q = drv1_r;
+// the save state's chain through them, as one
+wire [161:0] drv_ss_v = {drv0_r, drv1_r, fd_next, fd_back, fd_wait, fd_wait_on, fd_since_ej, mnt0, mnt1, fd_quiet};
 
 wire [7:0]  mist_rd, mist_wr;
 wire [1:0]  mist_ack;
@@ -815,8 +841,8 @@ localparam [27:0] FD_SWAP_ON    = 28'd200000000; // 5 s, whatever the motor
 localparam [26:0] FD_EJ_AFTER   = 27'd4000000;   // 0.1 s after the program's last eject
 localparam [26:0] FD_EJ_NONE    = 27'd80000000;  // 2 s: no eject to wait for
 
-wire        menu0    = ldr_done & drv_q_v[0] & (drv0 != drv0_m | fd_back[0]) & fd_can_swap & ~ss_freeze;
-wire        menu1    = ldr_done & drv_q_v[1] & (drv1 != drv1_m | fd_back[1]) & fd_can_swap & ~ss_freeze;
+wire        menu0    = ldr_done & drv_q_v[0] & (drv0 != drv0_m | fd_back[0]) & fd_can_swap & ~ss_frz_eng;
+wire        menu1    = ldr_done & drv_q_v[1] & (drv1 != drv1_m | fd_back[1]) & fd_can_swap & ~ss_frz_eng;
 wire        menu_pend = drv0 != drv0_m | drv1 != drv1_m | (|fd_back);
 wire [1:0]  fd_empty = fd_ejected & {mnt1 == 24'd0, mnt0 == 24'd0};
 // the swap's file: from fd_next round the set's order, the first neither drive holds
@@ -875,8 +901,8 @@ always @(posedge clk40) begin
     touch1 <= tch1;
     if (drv_q_v != 2'b11 && (drv0 != 3'd0 || drv1 != 3'd1)) pre_off <= 1'b1;
     // a save state's freeze holds every timer here: the machine sees no time pass
-    if (mnt0 != 24'd0 && !ss_freeze) mnt0 <= mnt0 - 24'd1;
-    if (mnt1 != 24'd0 && !ss_freeze) mnt1 <= mnt1 - 24'd1;
+    if (mnt0 != 24'd0 && !ss_frz_eng) mnt0 <= mnt0 - 24'd1;
+    if (mnt1 != 24'd0 && !ss_frz_eng) mnt1 <= mnt1 - 24'd1;
     next_v = fd_next;
 
     // the first mount, as the machine starts
@@ -920,17 +946,17 @@ always @(posedge clk40) begin
     end
 
     // the swap's, drive 1 first if both are empty
-    if (ss_freeze) ;
+    if (ss_frz_eng) ;
     else if (!fd_swap_ok || fd_motor) fd_wait <= 26'd0;
     else if (fd_wait != FD_SWAP_AFTER) fd_wait <= fd_wait + 26'd1;
-    if (ss_freeze) ;
+    if (ss_frz_eng) ;
     else if (!fd_swap_ok) fd_wait_on <= 28'd0;
     else if (fd_wait_on != FD_SWAP_ON) fd_wait_on <= fd_wait_on + 28'd1;
-    if (ss_freeze) ;
+    if (ss_frz_eng) ;
     else if (|fd_eject_cmd) fd_since_ej <= 27'd0;
     else if (fd_since_ej != FD_EJ_NONE) fd_since_ej <= fd_since_ej + 27'd1;
     fd_on_now = fd_wait_on == FD_SWAP_ON && (fd_since_ej == FD_EJ_AFTER || fd_since_ej == FD_EJ_NONE);
-    if (fd_swap_ok && !ss_freeze && (fd_wait == FD_SWAP_AFTER || fd_on_now)) begin
+    if (fd_swap_ok && !ss_frz_eng && (fd_wait == FD_SWAP_AFTER || fd_on_now)) begin
         fd_wait    <= 26'd0;
         fd_wait_on <= 28'd0;
         if (fd_empty[1]) begin
@@ -962,14 +988,19 @@ always @(posedge clk40) begin
     end
 
     fd_sync <= 2'b00;
-    if (ss_freeze) ;
+    if (ss_frz_eng) ;
     else if (!fd_dirty || !fd_quiet_now) fd_quiet <= 22'd0;
     else if (fd_quiet != FD_SYNC_AFTER) fd_quiet <= fd_quiet + 22'd1;
     else begin
         fd_quiet <= 22'd0;
         fd_sync  <= 2'b11;
     end
+
+    // a save state's chain, its last part: the files the drives hold and the timers above, 162 bits
+    if (shl_sh)
+        {drv0_r, drv1_r, fd_next, fd_back, fd_wait, fd_wait_on, fd_since_ej, mnt0, mnt1, fd_quiet} <= {drv_ss_v[160:0], shl_si};
 end
+assign drv_ss_so = drv0_r[2];
 
 wire  [1:0] fd_eject   = {|mnt1[23:16], |mnt0[23:16]};
 wire  [1:0] fd_mounted = {~fd_eject[1] & (|mnt1) & (|size1), ~fd_eject[0] & (|mnt0) & (|size0)};
@@ -1031,7 +1062,8 @@ pocket_disk u_disk (
     .mist_buffdout  (mist_buffdout),
     .mist_buffdin   (mist_buffdin),
     .mist_buffwr    (mist_buffwr),
-    .hold           (ss_freeze),
+    .hold           (ss_frz_eng),
+    .drop           (ld_drop),
     .taking         (disk_taking),
     .busy           (disk_busy),
     .err            (disk_err),
@@ -1115,14 +1147,14 @@ wire [10:0] ss_p_clen, ss_x_clen;
 wire        ss_x_so;                    // the board's chain out, into pocket_kbd's, which ends it
 assign      kbd_ss_sh = ss_p_sh, kbd_ss_com = ss_p_com, kbd_ss_si = ss_x_so;
 assign      shl_sh = ss_p_sh, shl_cap = ss_p_cap, shl_com = ss_p_com, shl_si = kbd_ss_so;
-assign      ss_p_so = shl_so, ss_p_clen = ss_x_clen + 11'd15;   // pocket_kbd's 10, the shell's 5
+assign      ss_p_so = shl_so, ss_p_clen = ss_x_clen + 11'd177;  // pocket_kbd's 10, the shell's 5 and 162
 wire [8:0]  ss_p_a;
 wire [15:0] ss_p_d, ss_p_q;
 `ifdef SIM_PORT
-wire        ss_save = t_ss_save, ss_load = t_ss_load, ss_go = t_ss_go;
+wire        ss_save = t_ss_save | e_save, ss_load = t_ss_load | e_load, ss_go = t_ss_go | e_go;
 assign      t_ss_status = ss_status;
 `else
-wire        ss_save = 1'b0, ss_load = 1'b0, ss_go = 1'b0;
+wire        ss_save = e_save, ss_load = e_load, ss_go = e_go;
 `endif
 
 // The clean point: the DMAC off the bus, no raster copy or graphics fast clear under way, vidcont at
@@ -1140,10 +1172,10 @@ x68k_state u_state (
     .ss_load    (ss_load),
     .ss_go      (ss_go),
     .ss_status  (ss_status),
-    .w_addr     (10'd0),
-    .w_rd       (1'b0),
-    .w_wr       (1'b0),
-    .w_di       (16'd0),
+    .w_addr     (e_addr),
+    .w_rd       (e_rd),
+    .w_wr       (e_wr),
+    .w_di       (e_di),
     .w_do       (ss_w_do),
     .clean      (ss_clean),    .vbl      (ss_vbl),
     .cpu_as     (ss_cpu_as),   .cpu_rw   (ss_cpu_rw),   .cpu_uds (ss_cpu_uds), .cpu_lds (ss_cpu_lds),
@@ -1151,7 +1183,7 @@ x68k_state u_state (
     .cpu_en2    (ss_cpu_en2),  .cpu_pwrup (ss_cpu_pwrup),
     .own        (ss_own),      .dtack_n  (ss_dtack_n),  .vpa_n   (ss_vpa_n),   .din     (ss_din),
     .ipl7       (ss_ipl7),     .cpu_rst  (ss_cpu_rst),
-    .freeze     (ss_freeze),   .settle   (ss_settle),   .settled (ss_settled),
+    .freeze     (ss_frz_eng),  .settle   (ss_settle),   .settled (ss_settled),
     .p_sh       (ss_p_sh),     .p_cap    (ss_p_cap),    .p_com   (ss_p_com),   .p_si    (ss_p_si),
     .p_so       (ss_p_so),     .p_clen   (ss_p_clen),
     .p_en       (ss_p_en),     .p_wr     (ss_p_wr),     .p_a     (ss_p_a),     .p_d     (ss_p_d),
@@ -1159,9 +1191,86 @@ x68k_state u_state (
 `ifdef SIM_PORT
     .p_skip     (t_ss_prst[7]),     .p_hold   (t_ss_hold),
 `else
-    .p_skip     (1'b0),             .p_hold   (1'b0),
+    .p_skip     (1'b0),             .p_hold   (2'b00),
 `endif
+    .turn       (ss_turn),
     .dbg_wait   (ss_dbg_wait), .dbg_stop (ss_dbg_stop)
+);
+
+// ------------------------------------------------------------------ the file
+// rtl/state/x68k_file.sv makes the file of the frozen machine and puts one back; pocket_state is the
+// Pocket's side of it (Savestate Start and Load, the reads and writes at 0x50000000).
+wire        e_save, e_load, e_go, e_rd, e_wr;
+wire [9:0]  e_addr;
+wire [15:0] e_di;
+wire        st_mem, st_mrd, st_mack, st_mfree, st_bus, st_bce, st_brd, st_iowait, st_mready, st_scan_ok;
+wire [22:0] st_ma;
+wire [15:0] st_mwd, st_mq, st_bwd, st_bq, st_td;
+wire [1:0]  st_mwr, st_bwr, st_twr;
+wire        st_trd;
+wire [23:0] st_ba, st_ta;
+wire        ld_mrst, ld_hold, ld_crst, ld_mclr_stop, ld_drop;
+wire        f_save, f_ready, f_serr, f_hvalid, f_pop, f_seek, f_go, f_wr, f_load, f_lok, f_lerr, f_abort, f_match;
+wire [23:0] f_size;
+wire [31:0] f_hd, f_wd;
+wire [21:0] f_ha, f_seek_a, f_wa;
+wire [15:0] st_dbg_pass, st_dbg_marked, st_rd_gap, st_wr_gap;
+wire [7:0]  st_dbg_state;
+
+x68k_file u_file (
+    .clk        (clk40),
+    .rst        (machine_rst),
+    .f_save     (f_save),      .f_ready  (f_ready),    .f_serr   (f_serr),     .f_size   (f_size),
+    .f_hvalid   (f_hvalid),    .f_hd     (f_hd),       .f_ha     (f_ha),       .f_pop    (f_pop),
+    .f_seek     (f_seek),      .f_seek_a (f_seek_a),   .f_go     (f_go),
+    .f_wr       (f_wr),        .f_wa     (f_wa),       .f_wd     (f_wd),
+    .f_match    (f_match),     .f_refused(),           .f_load   (f_load),     .f_lok    (f_lok),
+    .f_lerr     (f_lerr),      .f_abort  (f_abort),    .f_busy   (ss_busy),
+    .dsize      ({dsize_74[6], dsize_74[5], dsize_74[4], dsize_74[3], dsize_74[2], dsize_74[1], dsize_74[0]}),
+    .e_save     (e_save),      .e_load   (e_load),     .e_go     (e_go),       .e_status (ss_status),
+    .e_addr     (e_addr),      .e_rd     (e_rd),       .e_wr     (e_wr),       .e_di     (e_di),
+    .e_do       (ss_w_do),
+    .sys_ce     (sys_ce_r),
+    .m_mem      (st_mem),      .m_a      (st_ma),      .m_wd     (st_mwd),     .m_rd     (st_mrd),
+    .m_wr       (st_mwr),      .m_q      (st_mq),      .m_ack    (st_mack),    .m_free   (st_mfree),
+    .b_bus      (st_bus),      .b_ce     (st_bce),     .b_a      (st_ba),      .b_wd     (st_bwd),
+    .b_rd       (st_brd),      .b_wr     (st_bwr),     .b_q      (st_bq),      .b_iowait (st_iowait),
+    .opm_busy   (ss_opmbusy),
+    .t_a        (st_ta),       .t_d      (st_td),      .t_wr     (st_twr),     .t_rd     (st_trd),
+    .m_ready    (st_mready),   .scan_ok  (st_scan_ok),
+    .ld_run     (ld_run),      .ld_mrst  (ld_mrst),    .ld_hold  (ld_hold),    .ld_crst  (ld_crst),
+    .ld_mclr_stop (ld_mclr_stop), .ld_drop (ld_drop),
+    .dbg_pass   (st_dbg_pass), .dbg_marked (st_dbg_marked), .dbg_state (st_dbg_state), .dbg_fmax ()
+);
+
+pocket_state u_pstate (
+    .clk_74a              (clk_74a),
+    .clk                  (clk40),
+    .bridge_endian_little (bridge_endian_little),
+    .bridge_addr          (bridge_addr),
+    .bridge_rd            (bridge_rd),
+    .bridge_rd_data       (st_bridge_rd),
+    .bridge_wr            (bridge_wr),
+    .bridge_wr_data       (bridge_wr_data),
+    .savestate_start      (savestate_start),
+    .savestate_start_ack  (savestate_start_ack),
+    .savestate_start_busy (savestate_start_busy),
+    .savestate_start_ok   (savestate_start_ok),
+    .savestate_start_err  (savestate_start_err),
+    .savestate_size       (savestate_size),
+    .savestate_load       (savestate_load),
+    .savestate_load_ack   (savestate_load_ack),
+    .savestate_load_busy  (savestate_load_busy),
+    .savestate_load_ok    (savestate_load_ok),
+    .savestate_load_err   (savestate_load_err),
+    .ready                (ldr_done & ~machine_rst),
+    .f_save   (f_save),   .f_ready  (f_ready),  .f_serr   (f_serr),   .f_size   (f_size),
+    .f_hvalid (f_hvalid), .f_hd     (f_hd),     .f_ha     (f_ha),     .f_pop    (f_pop),
+    .f_seek   (f_seek),   .f_seek_a (f_seek_a), .f_go     (f_go),
+    .f_wr     (f_wr),     .f_wa     (f_wa),     .f_wd     (f_wd),     .f_load   (f_load),
+    .f_lok    (f_lok),    .f_lerr   (f_lerr),   .f_abort  (f_abort),
+    .abort_rst(st_abort),
+    .dbg_rd_gap (st_rd_gap), .dbg_wr_gap (st_wr_gap)
 );
 
 X68K_top u_x68k (
@@ -1172,7 +1281,7 @@ X68K_top u_x68k (
     .scanclk     (clk80),
     .scan_ready  (&mode_quiet),
     .scan_mode   (scan_mode),
-    .scan_reset_out (),
+    .scan_reset_out (st_scan_ok),
     .fdcclk      (clk40),
     .sndclk      (clk40),
 
@@ -1307,9 +1416,20 @@ X68K_top u_x68k (
     .ss_sh       (ss_p_sh),     .ss_cap      (ss_p_cap),    .ss_com      (ss_p_com),    .ss_si      (ss_p_si),
     .ss_so       (ss_x_so),     .ss_clen     (ss_x_clen),
     .ss_pen      (ss_p_en),     .ss_pa       (ss_p_a),      .ss_pwr      (ss_p_wr),     .ss_pd      (ss_p_d),
-    .ss_pq       (ss_p_q)
+    .ss_pq       (ss_p_q),
+    .ss_mrst     (ld_mrst),     .ss_mclr_stop(ld_mclr_stop),.ss_mready   (st_mready),
+    .ss_iowait   (st_iowait),
+    .ss_mem      (st_mem),      .ss_ma       (st_ma),       .ss_mwd      (st_mwd),      .ss_mrd     (st_mrd),
+    .ss_mwr      (st_mwr),      .ss_mq       (st_mq),       .ss_mack     (st_mack),     .ss_mfree   (st_mfree),
+    .ss_bus      (st_bus),      .ss_bce      (st_bce),      .ss_ba       (st_ba),       .ss_bwd     (st_bwd),
+    .ss_brd      (st_brd),      .ss_bwr      (st_bwr),      .ss_bq       (st_bq),
+    .ss_ta       (st_ta),       .ss_td       (st_td),       .ss_twr      (st_twr),      .ss_trd     (st_trd),
+    // a load's replay holds vidcont, the sprite engine, the raster copy and the keyboard path (bits 0, 1,
+    // 5, 8), and for its reset the CRTC's chained part (6)
 `ifdef SIM_PORT
-  , .ss_prst     (t_ss_prst)
+    .ss_prst     (t_ss_prst | {15'd0, ld_hold, 1'b0, ld_crst, ld_hold, 3'd0, ld_hold, ld_hold})
+`else
+    .ss_prst     ({15'd0, ld_hold, 1'b0, ld_crst, ld_hold, 3'd0, ld_hold, ld_hold})
 `endif
 );
 
@@ -1330,10 +1450,13 @@ X68K_top u_x68k (
 //   15 in the Pocket's menu
 //
 // Counters (hex):
-//   0 CRAM latencies: chip 1 write, sample edge and read; chip 0 the same, a digit each (a read of
-//     8 or more is latency + 8, at the later edge)
-//   1 the CPU's longest wait for graphics VRAM, clocks of 40 MHz
-//   2 the longest sector, in units of 102 us (a floppy's own is thousands of us)
+//   0 the last save state's pass over the memories, in units of 1.6 ms; CRAM latencies: chip 1
+//     write, sample edge and read; chip 0 the same, a digit each (a read of 8 or more is latency + 8,
+//     at the later edge)
+//   1 the shortest gap between two of a save state's reads on the bridge, clocks of 40 MHz (FFFF
+//     none yet); the CPU's longest wait for graphics VRAM, clocks of 40 MHz
+//   2 the same between two of a load's writes; the longest sector, in units of 102 us (a floppy's
+//     own is thousands of us)
 //   3 the boot disk (0-6 File 1-7: the file the set's order starts with), the files with HUMAN.SYS
 //     (two digits, File 1 the lowest bit), the pad kind (0 two-button, 1 Mega Drive 3, 2 Capcom 6,
 //     3 Magical 6: Auto shows 0 or 1), then the frame count, low 16 bits
@@ -1371,9 +1494,9 @@ wire [255:0] diag_cnt = {target_wd_count, 3'd0, size1,
                          fd_dirty, disk_busy, |mist_rd[1:0], |mist_ack, fd_swap_ok, fd_has_next, fd_ejected,
                          3'd0, disk_st,
                          pre_off, boot_b, 1'b0, human, touch1, touch0, pad_kind, frames,
-                         16'd0, sector_peak,
-                         24'd0, ps_cpu_wait,
-                         16'd0, 1'b0, ps1_lat[6:4], ps1_lat[3:0], 1'b0, ps0_lat[6:4], ps0_lat[3:0]};
+                         st_wr_gap, sector_peak,
+                         st_rd_gap, 8'd0, ps_cpu_wait,
+                         st_dbg_pass, 1'b0, ps1_lat[6:4], ps1_lat[3:0], 1'b0, ps0_lat[6:4], ps0_lat[3:0]};
 
 // ================================================================== video
 assign video_rgb_clock    = clk40;
@@ -1392,7 +1515,8 @@ pocket_scanout u_scanout (
     .g         (v_g),
     .b         (v_b),
     .clk40     (clk40),
-    .black     (inmenu),
+    .black     (inmenu | ss_busy),
+    .cut       (ss_busy),
     .own_raster(~ldr_done),
     .diag_on   (diag_opt),
     .bars      (diag_opt & ~ldr_done),
@@ -1414,8 +1538,8 @@ pocket_scanout u_scanout (
 wire signed [15:0] aud_l, aud_r;
 pocket_audio_resample u_resample (
     .clk   (clk40),
-    .in_l  (snd_l),
-    .in_r  (snd_r),
+    .in_l  (ss_busy ? 16'd0 : snd_l),
+    .in_r  (ss_busy ? 16'd0 : snd_r),
     .out_l (aud_l),
     .out_r (aud_r)
 );

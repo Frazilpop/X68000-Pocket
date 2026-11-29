@@ -42,7 +42,7 @@ port(
 	clk		:in std_logic;
 	ce      :in std_logic := '1';
 	rstn	:in std_logic;
-	-- a save state's chain while frozen (SAVESTATES.md, the ports): KB_CLEN bits from ss_si to ss_so,
+	-- a save state's chain while frozen (rtl/state/x68k_state.sv, the parts' ports): KB_CLEN bits from ss_si to ss_so,
 	-- taken only at rest (ss_idle: no wait, nothing to or from the keyboard, idle or holding a code the
 	-- program hasn't read); ss_cap takes the state's image, ss_com puts it back. crstn resets what the
 	-- chain carries, and PS2IF (the simulation's part reset; '1' in a build)

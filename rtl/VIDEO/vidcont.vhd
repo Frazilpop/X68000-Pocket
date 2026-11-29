@@ -167,7 +167,7 @@ port(
 	vidclk		:in std_logic;
 	vid_ce      :in std_logic := '1';
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: the 15 kHz line counter stands still
-	-- a save state's chain while frozen (SAVESTATES.md, the ports): VID_CLEN bits from ss_si to ss_so,
+	-- a save state's chain while frozen (rtl/state/x68k_state.sv, the parts' ports): VID_CLEN bits from ss_si to ss_so,
 	-- the line's position, the raster and its interrupt, the fast clear's requests and outputs, the
 	-- vertical enables. ss_idle: the line's fetch over and none asked for, below the picture (vertical
 	-- blank, vaddr past 0), no fast clear waiting in the 1024-dot mode; there the rest of vidcont is
