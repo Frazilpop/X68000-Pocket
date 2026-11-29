@@ -59,6 +59,14 @@ port(
 	bitsft	:in std_logic;
 	sys_ce	:in std_logic	:='1';
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
+	-- a save state's chain, while frozen: every register of the controller's processes, then the seek
+	-- controller's and the four heads' (from ss_si to ss_so); ss_cap takes the states' images, ss_com
+	-- puts them back
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	clk		:in std_logic;
 	rstn	:in std_logic
 );
@@ -93,7 +101,7 @@ signal	IOWR_DAT	:std_logic;
 signal	IORD_DAT	:std_logic;
 signal	IORD_STA	:std_logic;
 signal	lIORD_DAT	:std_logic;
-signal	datnum		:integer range 0 to 20;
+signal	datnum		:integer range 0 to 31;	-- power-of-two ranges here: a save state's chain passes through them
 signal	CPUWR_DAT	:std_logic;
 signal	CPURD_DAT	:std_logic;
 signal	lCPURD_DAT	:std_logic_vector(1 downto 0);
@@ -196,7 +204,7 @@ signal	setR		:std_logic;
 signal	incR		:std_logic;
 signal	resR		:std_logic;
 signal	wrapR		:std_logic;
-signal	cmdwd		:integer range 0 to 400000;
+signal	cmdwd		:integer range 0 to 524287;
 signal	setN		:std_logic;
 signal	setHD		:std_logic;
 signal	resHD		:std_logic;
@@ -205,7 +213,7 @@ signal	rxC			:std_logic_vector(7 downto 0);
 signal	rxR			:std_logic_vector(7 downto 0);
 signal	ridcnt		:std_logic_vector(wsect-1 downto 0);	
 
-signal	bytecount	:integer range 0 to 16384;
+signal	bytecount	:integer range 0 to 32767;
 signal	diag_nomatch	:std_logic;
 signal	seek_bgn	:std_logic;
 signal	seek_end	:std_logic_vector(3 downto 0);
@@ -228,7 +236,7 @@ type cylnum_array is array(natural range <>) of  cylnum_t;
 signal	seek_cylx	:cylnum_array(0 to 3);
 signal	seek_curx	:cylnum_array(0 to 3);
 signal	iCx			:cylnum_array(0 to 3);
-signal	TCtcount		:integer range 0 to TCtout;
+signal	TCtcount		:integer range 0 to 127;	-- TCtout 100
 signal	txsft			:std_logic;
 
 type execstate_t is (
@@ -251,6 +259,12 @@ type execstate_t is (
 		es_sync
 	);
 signal	execstate	:execstate_t;
+-- a save state's: the outputs as signals the chain reads, the state's image, the links between processes
+signal	DRQ_i,INTn_i,wrreq_i,rdreq_i,syncreq_i	:std_logic;
+signal	wrdat_i		:std_logic_vector(7 downto 0);
+signal	ss_exs		:std_logic_vector(4 downto 0);
+signal	ss_c1,ss_c2,ss_c3,ss_c4,ss_c5	:std_logic;
+signal	ss_hd,ss_hdi	:std_logic_vector(0 to 3);
 component seekcont
 generic(
 	maxtrack	:integer	:=80
@@ -281,6 +295,9 @@ port(
 	uselout	:out std_logic_vector(1 downto 0);
 	
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
+	ss_sh	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	clk		:in std_logic;
 	rstn	:in	std_logic
 );
@@ -309,6 +326,11 @@ port(
 	
 	sft			:in std_logic;
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	clk			:in std_logic;
 	rstn		:in std_logic
 );
@@ -382,17 +404,31 @@ begin
 	process(clk,rstn)
 		variable wr_high_clks : integer range 0 to 3 := 0;
 		variable wr_data_l    : std_logic_vector(7 downto 0) := (others=>'0');
+		variable ssc	:std_logic_vector(15 downto 0);
 	begin
 		if(rstn='0')then
 			lIORD_DAT<='0';
 			CPUWRDAT<=(others=>'0');
 			CPUWR_DAT<='0';
 			CPURD_DAT<='0';
-			DRQ<='0';
+			DRQ_i<='0';
 			wr_high_clks:=0;
 			wr_data_l:=(others=>'0');
 		elsif(clk' event and clk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_sh='1')then
+				-- the chain (wr_high_clks and wr_data_l are 0 at a save's clean point: the CPU isn't on the bus)
+				ssc:=DRQ_i & lIORD_DAT & CPUWRDAT & CPUWR_DAT & CPURD_DAT & DMARDx & DMAWRx & lDMAWR & lDMARD;
+				ssc:=ssc(14 downto 0) & ss_si;
+				DRQ_i<=ssc(15);
+				lIORD_DAT<=ssc(14);
+				CPUWRDAT<=ssc(13 downto 6);
+				CPUWR_DAT<=ssc(5);
+				CPURD_DAT<=ssc(4);
+				DMARDx<=ssc(3);
+				DMAWRx<=ssc(2);
+				lDMAWR<=ssc(1);
+				lDMARD<=ssc(0);
+			elsif(ss_frz='0')then	-- the freeze
 			CPUWR_DAT<='0';
 			CPURD_DAT<='0';
 			DMARDx<='0';
@@ -424,19 +460,35 @@ begin
 				lDMARD<=DMARD;
 			end if;
 			if(DMARQ='1')then
-				DRQ<='1';
+				DRQ_i<='1';
 			elsif(DACKn='0')then
-				DRQ<='0';
+				DRQ_i<='0';
 			elsif(sys_ce='1' and (IORD_DAT='1' or IOWR_DAT='1'))then
-				DRQ<='0';
+				DRQ_i<='0';
 			end if;
 			end if;
 		end if;
 	end process;
 	
 	DATOE<='1' when IORD_DAT='1' or IORD_STA='1' or DMARD='1' else '0';
+	DRQ<=DRQ_i;
+	INTn<=INTn_i;
+	wrdat<=wrdat_i;
+	wrreq<=wrreq_i;
+	rdreq<=rdreq_i;
+	syncreq<=syncreq_i;
+	-- the chain: ss_si, the bus side, the command, TC, the interrupt, the execution, the drives' busy
+	-- flags, the seek controller, the heads, ss_so
+	ss_c1<=DRQ_i;
+	ss_c2<=command(4);
+	ss_c3<=INTn_i;
+	ss_c4<=ss_exs(4);
+	ss_hdi<=ss_c5 & ss_hd(0 to 2);
+	ss_so<=ss_hd(3);
 	
-		process(clk,rstn)begin
+		process(clk,rstn)
+		variable ssc	:std_logic_vector(115 downto 0);
+		begin
 		if(rstn='0')then
 			command	<=(others=>'0');
 			C		<=(others=>'0');
@@ -462,7 +514,33 @@ begin
 			SISclr	<='0';
 			cmdwd	<=0;
 		elsif(clk' event and clk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_sh='1')then
+				ssc:=command & C & D & DTL & EOT & HD & MF & MT & N & ND & H & R & SC & SRT & US & conv_std_logic_vector(datnum,5) & EXEC & RD_CMD & RDDAT_CMD & sDIOc & DxBclr & SISclr & conv_std_logic_vector(cmdwd,19);
+				ssc:=ssc(114 downto 0) & ss_c1;
+				command<=ssc(115 downto 111);
+				C<=ssc(110 downto 103);
+				D<=ssc(102 downto 95);
+				DTL<=ssc(94 downto 87);
+				EOT<=ssc(86 downto 79);
+				HD<=ssc(78);
+				MF<=ssc(77);
+				MT<=ssc(76);
+				N<=ssc(75 downto 68);
+				ND<=ssc(67);
+				H<=ssc(66 downto 59);
+				R<=ssc(58 downto 51);
+				SC<=ssc(50 downto 43);
+				SRT<=ssc(42 downto 39);
+				US<=ssc(38 downto 37);
+				datnum<=conv_integer(ssc(36 downto 32));
+				EXEC<=ssc(31);
+				RD_CMD<=ssc(30);
+				RDDAT_CMD<=ssc(29 downto 22);
+				sDIOc<=ssc(21);
+				DxBclr<=ssc(20);
+				SISclr<=ssc(19);
+				cmdwd<=conv_integer(ssc(18 downto 0));
+			elsif(ss_frz='0')then	-- the freeze
 			EXEC<='0';
 			DxBclr	<='0';
 			SISclr	<='0';
@@ -970,7 +1048,9 @@ begin
 		if(rstn='0')then
 			TCenb<='0';
 		elsif(clk' event and clk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_sh='1')then
+				TCenb<=ss_c2;
+			elsif(ss_frz='0')then	-- the freeze
 			if(TC='1')then
 				TCenb<='1';
 			elsif(TCclr='1')then
@@ -983,19 +1063,22 @@ begin
 	
 	process(clk,rstn)begin
 		if(rstn='0')then
-			INTn<='1';
+			INTn_i<='1';
 		elsif(clk' event and clk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_sh='1')then
+				INTn_i<=SISen;
+				SISen<=TCenb;
+			elsif(ss_frz='0')then	-- the freeze
 			if(INTs='1')then
-				INTn<='0';
+				INTn_i<='0';
 				SISen<='1';
 			elsif(INT='1')then
-				INTn<='0';
+				INTn_i<='0';
 				if(ismode='1')then
 					SISen<='1';
 				end if;
 			elsif(CPURD_DAT='1' and RD_CMD='1' and command/=cmd_SENSEDRIVESTATUS)then
-				INTn<='1';
+				INTn_i<='1';
 			end if;
 			if(SISclr='1')then
 				SISen<='0';
@@ -1006,6 +1089,7 @@ begin
 
 	process(clk,rstn)
 	variable swait	:integer range 0 to 3;
+	variable ssc	:std_logic_vector(133 downto 0);
 	begin
 		if(rstn='0')then
 			execstate<=es_idle;
@@ -1044,10 +1128,10 @@ begin
 			sDD<='0';
 			sMD<='0';
 			sSH<='0';
-			wrdat<=(others=>'0');
-			wrreq<='0';
-			rdreq<='0';
-			syncreq<='0';
+			wrdat_i<=(others=>'0');
+			wrreq_i<='0';
+			rdreq_i<='0';
+			syncreq_i<='0';
 			syncbusy_seen<='0';
 			ecommand<=(others=>'0');
 			COMPDAT<=(others=>'0');
@@ -1055,7 +1139,69 @@ begin
 			ridcnt<=(others=>'0');
 			diag_nomatch<='0';
 		elsif(clk' event and clk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_cap='1')then
+				ss_exs<=conv_std_logic_vector(execstate_t'pos(execstate),5);
+			elsif(ss_sh='1')then
+				ssc:=ss_exs & end_EXEC & seek_bgn & seek_init & PCN & cntR & TCclr & INT & INTs & DMARQ & setC & incC & resH & setH & setR & incR & resR & wrapR & setN & setHD & resHD & sIC & sSE & sEC & sNR & sHD & sUS & sOR & sND & sDE & sEN & sDIOd & sNW & sMA & sRQM & sCM & sWC & sDD & sMD & sSH & wrdat_i & wrreq_i & rdreq_i & syncreq_i & syncbusy_seen & ecommand & COMPDAT & scancomp & ridcnt & diag_nomatch & saddr & conv_std_logic_vector(bytecount,15) & conv_std_logic_vector(TCtcount,7) & RDDAT_DAT & conv_std_logic_vector(swait,2);
+				ssc:=ssc(132 downto 0) & ss_c3;
+				ss_exs<=ssc(133 downto 129);
+				end_EXEC<=ssc(128);
+				seek_bgn<=ssc(127);
+				seek_init<=ssc(126);
+				PCN<=ssc(125 downto 118);
+				cntR<=ssc(117 downto 110);
+				TCclr<=ssc(109);
+				INT<=ssc(108);
+				INTs<=ssc(107);
+				DMARQ<=ssc(106);
+				setC<=ssc(105);
+				incC<=ssc(104);
+				resH<=ssc(103);
+				setH<=ssc(102);
+				setR<=ssc(101);
+				incR<=ssc(100);
+				resR<=ssc(99);
+				wrapR<=ssc(98);
+				setN<=ssc(97);
+				setHD<=ssc(96);
+				resHD<=ssc(95);
+				sIC<=ssc(94 downto 93);
+				sSE<=ssc(92);
+				sEC<=ssc(91);
+				sNR<=ssc(90);
+				sHD<=ssc(89);
+				sUS<=ssc(88 downto 87);
+				sOR<=ssc(86);
+				sND<=ssc(85);
+				sDE<=ssc(84);
+				sEN<=ssc(83);
+				sDIOd<=ssc(82);
+				sNW<=ssc(81);
+				sMA<=ssc(80);
+				sRQM<=ssc(79);
+				sCM<=ssc(78);
+				sWC<=ssc(77);
+				sDD<=ssc(76);
+				sMD<=ssc(75);
+				sSH<=ssc(74);
+				wrdat_i<=ssc(73 downto 66);
+				wrreq_i<=ssc(65);
+				rdreq_i<=ssc(64);
+				syncreq_i<=ssc(63);
+				syncbusy_seen<=ssc(62);
+				ecommand<=ssc(61 downto 57);
+				COMPDAT<=ssc(56 downto 49);
+				scancomp<=ssc(48);
+				ridcnt<=ssc(47 downto 43);
+				diag_nomatch<=ssc(42);
+				saddr<=ssc(41 downto 32);
+				bytecount<=conv_integer(ssc(31 downto 17));
+				TCtcount<=conv_integer(ssc(16 downto 10));
+				RDDAT_DAT<=ssc(9 downto 2);
+				swait:=conv_integer(ssc(1 downto 0));
+			elsif(ss_com='1')then
+				execstate<=execstate_t'val(conv_integer(ss_exs));
+			elsif(ss_frz='0')then	-- the freeze
 			end_EXEC<='0';
 			seek_bgn<='0';
 			seek_init<='0';
@@ -1074,8 +1220,8 @@ begin
 			setN<='0';
 			setHD<='0';
 			resHD<='0';
-			rdreq<='0';
-			wrreq<='0';
+			rdreq_i<='0';
+			wrreq_i<='0';
 			if(swait>0)then
 				swait:=swait-1;
 			elsif(execstate=es_idle)then
@@ -1247,10 +1393,10 @@ begin
 				end if;
 			elsif(execstate=es_sync)then
 				if(sectbusy='1')then
-					syncreq<='0';
+					syncreq_i<='0';
 					syncbusy_seen<='1';
 				elsif(syncbusy_seen='1')then
-					syncreq<='0';
+					syncreq_i<='0';
 					syncbusy_seen<='0';
 					end_EXEC<='1';
 					execstate<=es_idle;
@@ -1327,13 +1473,13 @@ begin
 								resR<='1';
 								TCclr<='1';
 								execstate<=es_DATA;
-								rdreq<='1';
+								rdreq_i<='1';
 								swait:=2;
 								bytecount<=Ntolen(N,DTL);
 								saddr<=(others=>'0');
 							else
 								TCclr<='1';
-								rdreq<='1';
+								rdreq_i<='1';
 								swait:=2;
 								bytecount<=Ntolen(N,DTL);
 								execstate<=es_DATA;
@@ -1395,7 +1541,7 @@ begin
 							if(bytecount>1)then
 								bytecount<=bytecount-1;
 								swait:=2;
-								rdreq<='1';
+								rdreq_i<='1';
 								execstate<=es_DATA;
 							else
 								execstate<=es_NXT;
@@ -1406,7 +1552,7 @@ begin
 						saddr<=(others=>'0');
 						if(R<EOT)then
 							incR<='1';
-							rdreq<='1';
+							rdreq_i<='1';
 							swait:=2;
 							execstate<=es_DATA;
 						elsif(MT='1')then
@@ -1414,7 +1560,7 @@ begin
 								resR<='1';
 								setH<='1';
 								setHD<='1';
-								rdreq<='1';
+								rdreq_i<='1';
 								swait:=2;
 								execstate<=es_DATA;
 							else
@@ -1475,7 +1621,7 @@ begin
 						sMA<='0';
 						PCN<=cPCN;
 						INT<='1';
-						syncreq<='1';
+						syncreq_i<='1';
 						syncbusy_seen<='0';
 						execstate<=es_sync;
 					end if;
@@ -1533,7 +1679,7 @@ begin
 						end if;
 					when es_DATA =>
 						if(TCen='1')then
-							syncreq<='1';
+							syncreq_i<='1';
 							syncbusy_seen<='0';
 							execstate<=es_sync;
 							sIC<="00";
@@ -1547,8 +1693,8 @@ begin
 							end_EXEC<='1';
 						elsif(CPUWR_DAT='1' or DMAWRx='1')then
 							sRQM<='0';
-							wrdat<=CPUWRDAT;
-							wrreq<='1';
+							wrdat_i<=CPUWRDAT;
+							wrreq_i<='1';
 							swait:=2;
 							execstate<=es_DATAw;
 						end if;
@@ -1629,14 +1775,14 @@ begin
 							PCN<=cPCN;
 							INT<='1';
 							end_EXEC<='1';
-							syncreq<='1';
+							syncreq_i<='1';
 							syncbusy_seen<='0';
 							execstate<=es_sync;
 						else
 							TCtcount<=TCtcount-1;
 						end if;
 					when others=>
-						syncreq<='1';
+						syncreq_i<='1';
 						syncbusy_seen<='0';
 						execstate<=es_sync;
 						end_EXEC<='1';
@@ -1735,7 +1881,7 @@ begin
 								saddr<=(others=>'0');
 								execstate<=es_DATA;
 								swait:=2;
-								rdreq<='1';
+								rdreq_i<='1';
 							end if;
 						end if;
 					when es_DATA =>
@@ -1776,7 +1922,7 @@ begin
 								if(bytecount>1)then
 									bytecount<=bytecount-1;
 									execstate<=es_DATA;
-									rdreq<='1';
+									rdreq_i<='1';
 									swait:=2;
 								else
 									execstate<=es_NXT;
@@ -1826,7 +1972,7 @@ begin
 							saddr<=(others=>'0');
 							execstate<=es_DATA;
 							swait:=2;
-							rdreq<='1';
+							rdreq_i<='1';
 						elsif(MT='1')then
 							if(HD='0')then
 								resR<='1';
@@ -1835,7 +1981,7 @@ begin
 								saddr<=(others=>'0');
 								execstate<=es_DATA;
 								swait:=2;
-								rdreq<='1';
+								rdreq_i<='1';
 							else
 								resR<='1';
 								resH<='1';
@@ -1981,8 +2127,8 @@ begin
 						bytecount<=Ntolen(N,DTL);
 						execstate<=es_DATA;
 					when es_DATA =>
-						wrdat<=D;
-						wrreq<='1';
+						wrdat_i<=D;
+						wrreq_i<='1';
 						swait:=2;
 						execstate<=es_DATAw;
 					when es_DATAw =>
@@ -2026,7 +2172,7 @@ begin
 							sSE<='0';
 							INT<='1';
 							end_EXEC<='1';
-							syncreq<='1';
+							syncreq_i<='1';
 							syncbusy_seen<='0';
 							execstate<=es_sync;
 						end if;
@@ -2109,6 +2255,9 @@ begin
 		busy	=>seekbusy,
 		uselout	=>seekusel,
 		ss_frz	=>ss_frz,
+		ss_sh	=>ss_sh,
+		ss_si	=>sDxB(3),
+		ss_so	=>ss_c5,
 		clk		=>clk,
 		rstn	=>rstn
 	);
@@ -2133,6 +2282,11 @@ begin
 			seekerr		=>seek_errv(i),
 			sft			=>seek_sftx(i),
 		ss_frz	=>ss_frz,
+		ss_sh	=>ss_sh,
+		ss_cap	=>ss_cap,
+		ss_com	=>ss_com,
+		ss_si	=>ss_hdi(i),
+		ss_so	=>ss_hd(i),
 			clk			=>clk,
 			rstn		=>rstn
 		);
@@ -2146,7 +2300,9 @@ begin
 		if(rstn='0')then
 			sDxB<=(others=>'0');
 		elsif(clk' event and clk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_sh='1')then
+				sDxB<=sDxB(2 downto 0) & ss_c4;
+			elsif(ss_frz='0')then	-- the freeze
 			for i in 0 to 3 loop
 				if(seek_busyv(i)='1')then
 					sDxB(i)<='1';

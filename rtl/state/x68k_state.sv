@@ -35,8 +35,9 @@
 //
 // THE WORDS (w_addr, a word each; the file's 68000 part and the ports): 0-31 D0-D7, A0-A7 (A7 the
 // supervisor stack after the frame), high word first; 32-33 USP; 34-37 the frame, by address bits
-// [2:1]; 38 bit 0: stopped; 64-127 the chain, its first bit out the top of word 64; 128-255 the
-// parts' words, port address 0 at 128. Readable and writable while frozen (ss_status 2).
+// [2:1]; 38 bit 0: stopped; 64-191 the chain (2,048 bits at most), its first bit out the top of word
+// 64; from 256 the parts' words: 256-287 the DMAC's store (port addresses 000-01F), 288-543 the floppy's
+// sector buffer (100-1FF). Readable and writable while frozen (ss_status 2).
 //
 // The code page EAFE00-EAFEFF and the words' EAFF00-EAFF7F lie in the I/O window's expansion
 // space, where no program runs or keeps a stack.
@@ -52,7 +53,7 @@ module x68k_state (
     input  wire        ss_go,           // pulse: let go
     output wire [1:0]  ss_status,       // 0 running, 1 busy, 2 frozen (the words readable, writable), 3 error
 
-    input  wire [7:0]  w_addr,
+    input  wire [9:0]  w_addr,
     input  wire        w_rd,
     input  wire        w_wr,
     input  wire [15:0] w_di,
@@ -87,7 +88,7 @@ module x68k_state (
     input  wire [10:0] p_clen,
     output reg         p_en,
     output reg         p_wr,
-    output reg  [7:0]  p_a,
+    output reg  [8:0]  p_a,
     output reg  [15:0] p_d,
     input  wire [15:0] p_q,
     input  wire        p_skip,          // the simulation's: a loaded run leaves the ports as they are (a control)
@@ -100,7 +101,11 @@ module x68k_state (
     localparam [15:0] PAGE_CODE = 16'hEAFE;      // cpu_addr[23:8]
     localparam [15:0] PAGE_WORD = 16'hEAFF;
     localparam [3:0]  E_AT      = 4'd9;          // the E count the first frame read is let go on
-    localparam [7:0]  P_WORDS   = 8'd32;         // the parts' words: the DMAC's store
+    localparam [8:0]  P_WORDS   = 9'd288;        // the parts' words: the DMAC's store, then the sector buffer
+    // a port word's address: the DMAC's 32 from 000, the sector buffer's 256 from 100
+    function automatic [8:0] port_a(input [8:0] k);
+        port_a = (k < 9'd32) ? k : k + 9'd224;
+    endfunction
 
     // ------------------------------------------------------------------ the CPU's E clock, counted
     // fx68k counts its E clock on PHI2 and clears it only at its power-up reset
@@ -124,11 +129,11 @@ module x68k_state (
     always @(posedge clk) settled_s <= {settled_s[0], settled};
 
     // ------------------------------------------------------------------ the words
-    reg  [15:0] words [0:255];
-    reg  [7:0]  wa;
+    reg  [15:0] words [0:1023];
+    reg  [9:0]  wa;
     reg  [15:0] wd;
     reg         we;
-    reg  [7:0]  ra;
+    reg  [9:0]  ra;
     reg  [15:0] rq;
     always @(posedge clk) begin
         if (we) words[wa] <= wd;
@@ -244,19 +249,19 @@ module x68k_state (
 `else
                 kind <= K_WORD;
 `endif
-                ra <= {2'd0, cpu_addr[6:1]};
+                ra <= {4'd0, cpu_addr[6:1]};
             end
             else begin
                 kind <= K_FRAME;
-                ra <= 8'd34 + {6'd0, cpu_addr[2:1]};
+                ra <= 10'd34 + {8'd0, cpu_addr[2:1]};
             end
         end
         if (cyc && cyc_ds) begin
             if (cyc_lat != 3'd7) cyc_lat <= cyc_lat + 3'd1;
             // a write's data is out with its strobes
             if (!cpu_rw && cyc_lat == 3'd0 && !cyc_done) begin
-                if (kind == K_WORD) begin we <= 1'b1; wa <= {2'd0, cpu_addr[6:1]}; wd <= cpu_dout; end
-                if (kind == K_FRAME) begin we <= 1'b1; wa <= 8'd34 + {6'd0, cpu_addr[2:1]}; wd <= cpu_dout; end
+                if (kind == K_WORD) begin we <= 1'b1; wa <= {4'd0, cpu_addr[6:1]}; wd <= cpu_dout; end
+                if (kind == K_FRAME) begin we <= 1'b1; wa <= 10'd34 + {8'd0, cpu_addr[2:1]}; wd <= cpu_dout; end
                 if (st == E_CODE && kind == K_WORD && cpu_addr[6:1] == 6'd33) parked <= 1'b1;   // USP's low word: all out
             end
             if (cyc_lat == 3'd1 && !cyc_done) begin
@@ -289,12 +294,12 @@ module x68k_state (
 
         // ---- the program's own pushes ahead of the acknowledge: kept as they go to RAM
         if (st == E_TAKE && cpu_as && !cpu_rw && (cpu_uds | cpu_lds) && !own) begin
-            we <= 1'b1; wa <= 8'd34 + {6'd0, cpu_addr[2:1]}; wd <= cpu_dout;
+            we <= 1'b1; wa <= 10'd34 + {8'd0, cpu_addr[2:1]}; wd <= cpu_dout;
         end
 
         // ---- the words, read and written as the file
         if (w_wr && ss_status == 2'd2) begin we <= 1'b1; wa <= w_addr; wd <= w_di; end
-        if (w_wr && ss_status == 2'd2 && w_addr == 8'd38) was_stop <= w_di[0];
+        if (w_wr && ss_status == 2'd2 && w_addr == 10'd38) was_stop <= w_di[0];
 
         tmr <= tmr + 27'd1;
         vbl_q <= vbl;
@@ -345,7 +350,7 @@ module x68k_state (
         E_FRAME:
             if (cpu_as && fetch) begin
                 dbg_stop <= was_stop;
-                we <= 1'b1; wa <= 8'd38; wd <= {15'd0, was_stop};
+                we <= 1'b1; wa <= 10'd38; wd <= {15'd0, was_stop};
                 st <= E_CODE;
             end
 
@@ -384,35 +389,35 @@ module x68k_state (
         PP_IDLE:
             if (pp_go) begin
                 pp_go <= 1'b0; pc <= '0; pph <= 2'd0; clen_r <= p_clen; p_en <= 1'b0;
-                if (pp_load) begin ra <= 8'd64; pp_st <= PP_SHIN; end
+                if (pp_load) begin ra <= 10'd64; pp_st <= PP_SHIN; end
                 else begin p_cap <= 1'b1; pp_st <= PP_CAP; end
             end
         PP_CAP: pp_st <= PP_SHOUT;
         PP_SHOUT: begin
             // a bit a clock, round the chain; the last word filled out with zeros
             sacc <= {sacc[14:0], p_sh ? p_so : 1'b0};
-            if (pc[3:0] == 4'hF) begin we <= 1'b1; wa <= 8'd64 + {1'b0, pc[10:4]}; wd <= {sacc[14:0], p_sh ? p_so : 1'b0}; end
+            if (pc[3:0] == 4'hF) begin we <= 1'b1; wa <= 10'd64 + {3'd0, pc[10:4]}; wd <= {sacc[14:0], p_sh ? p_so : 1'b0}; end
             pc <= pc + 12'd1;
             if (pc[3:0] == 4'hF && pc[10:0] + 11'd1 >= clen_r) begin pc <= '0; pph <= 2'd0; pp_st <= PP_WOUT; end
         end
         PP_WOUT: begin
-            // a word: its address out, then kept
+            // a word: its address out, the part's RAM's clock (the sector buffer answers a clock on), then kept
             pph <= pph + 2'd1;
-            if (pph == 2'd0) begin p_en <= 1'b1; p_a <= pc[7:0]; end
-            if (pph == 2'd1) begin
-                we <= 1'b1; wa <= 8'd128 + pc[7:0]; wd <= p_q; pph <= 2'd0; pc <= pc + 12'd1;
-                if (pc[7:0] + 8'd1 == P_WORDS) begin p_en <= 1'b0; pp_st <= PP_IDLE; end
+            if (pph == 2'd0) begin p_en <= 1'b1; p_a <= port_a(pc[8:0]); end
+            if (pph == 2'd2) begin
+                we <= 1'b1; wa <= 10'd256 + {1'b0, pc[8:0]}; wd <= p_q; pph <= 2'd0; pc <= pc + 12'd1;
+                if (pc[8:0] + 9'd1 == P_WORDS) begin p_en <= 1'b0; pp_st <= PP_IDLE; end
             end
         end
         PP_SHIN: begin
             // word 64 asked a clock ago: in hand from the next, then a bit a clock, the next word asked
             if (pph != 2'd2) begin
                 pph <= pph + 2'd1;
-                if (pph == 2'd1) begin lacc <= rq; ra <= 8'd65; pph <= 2'd2; end
+                if (pph == 2'd1) begin lacc <= rq; ra <= 10'd65; pph <= 2'd2; end
             end
             else begin
                 pc <= pc + 12'd1;
-                if (pc[3:0] == 4'hF) begin lacc <= rq; ra <= 8'd66 + {1'b0, pc[10:4]}; end
+                if (pc[3:0] == 4'hF) begin lacc <= rq; ra <= 10'd66 + {3'd0, pc[10:4]}; end
                 else lacc <= {lacc[14:0], 1'b0};
                 if (pc[10:0] + 11'd1 >= clen_r) begin p_com <= !pp_skip; pp_st <= PP_COM; end
             end
@@ -428,17 +433,17 @@ module x68k_state (
         end
 `ifdef SS_SCRAMBLE
         PP_JUNK: begin
-            p_en <= 1'b1; p_a <= pc[7:0]; p_d <= junk[15:0]; p_wr <= !pp_skip; pc <= pc + 12'd1;
-            if (pc[7:0] + 8'd1 == P_WORDS) begin pc <= '0; pp_st <= PP_WIN; end
+            p_en <= 1'b1; p_a <= port_a(pc[8:0]); p_d <= junk[15:0]; p_wr <= !pp_skip; pc <= pc + 12'd1;
+            if (pc[8:0] + 9'd1 == P_WORDS) begin pc <= '0; pp_st <= PP_WIN; end
         end
 `endif
         PP_WIN: begin
             // a word: asked, in hand, written
             pph <= pph + 2'd1;
-            if (pph == 2'd0) ra <= 8'd128 + pc[7:0];
+            if (pph == 2'd0) ra <= 10'd256 + {1'b0, pc[8:0]};
             if (pph == 2'd2) begin
-                p_en <= 1'b1; p_a <= pc[7:0]; p_d <= rq; p_wr <= !pp_skip; pph <= 2'd0; pc <= pc + 12'd1;
-                if (pc[7:0] + 8'd1 == P_WORDS) pp_st <= PP_IDLE;
+                p_en <= 1'b1; p_a <= port_a(pc[8:0]); p_d <= rq; p_wr <= !pp_skip; pph <= 2'd0; pc <= pc + 12'd1;
+                if (pc[8:0] + 9'd1 == P_WORDS) pp_st <= PP_IDLE;
             end
         end
         default: pp_st <= PP_IDLE;
@@ -456,7 +461,7 @@ module x68k_state (
     initial begin
         dtack_n = 1'b1; vpa_n = 1'b1; din = 16'h0; ipl7 = 1'b0; cpu_rst = 1'b0; freeze = 1'b0; settle = 1'b0;
         dbg_wait = 16'd0; dbg_stop = 1'b0; release_r = 1'b0; was_stop = 1'b0;
-        p_cap = 1'b0; p_com = 1'b0; p_en = 1'b0; p_wr = 1'b0; p_a = 8'd0; p_d = 16'd0;
+        p_cap = 1'b0; p_com = 1'b0; p_en = 1'b0; p_wr = 1'b0; p_a = 9'd0; p_d = 16'd0;
     end
 
 endmodule

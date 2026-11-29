@@ -34,6 +34,11 @@
 // on the strobe and the word held until the next. Without that a target write would rotate every
 // sector by a word (the lesson of Mille Miglia's save file).
 //
+// A SAVE STATE freezes the FDC and its emulator whole, so while `hold` is up a sector's handshake with
+// them waits: a request isn't taken, and a read the card has answered isn't poured until the hold is over.
+// A card command under way goes on (the Pocket answers when it will), so the clean point never waits on
+// the card; `taking` says a handshake is about to start or is under way, which it does wait for.
+//
 // This runs on clk (40 MHz), the FDC's clock; the window's other side, on clk_74a, is the bridge's.
 
 `default_nettype none
@@ -88,6 +93,8 @@ module pocket_disk (
     input  wire [7:0]  mist_buffdin,
     output reg         mist_buffwr,
 
+    input  wire        hold,            // a save state's freeze: no sector passes to or from the FDC
+    output wire        taking,          // a sector passing to or from the FDC, or about to
     output wire        busy,            // a sector in hand: not the moment to stop the machine
     output reg         err,             // sticky: a command came back with an error
     output reg  [15:0] sector_peak,     // the longest sector, in 4096 clocks: 102 us
@@ -164,6 +171,8 @@ module pocket_disk (
     wire [31:0] req_len  = (req_left < 22'd512) ? {10'd0, req_left} : 32'd512;
 
     assign busy  = (st != S_IDLE) && ldr_done;
+    assign taking = st == S_RD_COPY || st == S_RD_END || st == S_WR_COPY || (st == S_RD_HIGH && t_done) ||
+                    (st == S_IDLE && ldr_done && (mist_rd != 2'b00 || mist_wr != 2'b00));
     assign state = st;
 
     always @(posedge clk) begin
@@ -319,7 +328,7 @@ module pocket_disk (
             S_NO_DISK: ;                        // until the core is loaded again
 
             // -------------------------------------------------------- sectors
-            S_IDLE: begin
+            S_IDLE: if (!hold) begin
                 if (mist_rd != 2'b00) begin
                     unit     <= mist_rd[1];
                     t_id     <= mist_rd[1] ? drive1_id : drive0_id;
@@ -347,7 +356,7 @@ module pocket_disk (
             end
 
             S_RD_LOW: if (!t_done) st <= S_RD_HIGH;
-            S_RD_HIGH: if (t_done) begin
+            S_RD_HIGH: if (t_done && !hold) begin
                 t_read         <= 1'b0;
                 mist_ack[unit] <= 1'b1;
                 n              <= 13'd0;

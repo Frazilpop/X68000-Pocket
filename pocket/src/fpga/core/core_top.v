@@ -581,7 +581,7 @@ reg   [3:0] div_snd2 = 4'd0;
 
 // Pause: the machine stands still while the Pocket's own menu is open, once a disk command has
 // finished. The picture goes black in the scan-out, whose timing runs on.
-wire  disk_busy;
+wire  disk_busy, disk_taking;
 wire  pause = inmenu & ~disk_busy;
 wire  ss_freeze;
 
@@ -1031,6 +1031,8 @@ pocket_disk u_disk (
     .mist_buffdout  (mist_buffdout),
     .mist_buffdin   (mist_buffdin),
     .mist_buffwr    (mist_buffwr),
+    .hold           (ss_freeze),
+    .taking         (disk_taking),
     .busy           (disk_busy),
     .err            (disk_err),
     .sector_peak    (sector_peak),
@@ -1114,7 +1116,7 @@ wire        ss_x_so;                    // the board's chain out, into pocket_kb
 assign      kbd_ss_sh = ss_p_sh, kbd_ss_com = ss_p_com, kbd_ss_si = ss_x_so;
 assign      shl_sh = ss_p_sh, shl_cap = ss_p_cap, shl_com = ss_p_com, shl_si = kbd_ss_so;
 assign      ss_p_so = shl_so, ss_p_clen = ss_x_clen + 11'd15;   // pocket_kbd's 10, the shell's 5
-wire [7:0]  ss_p_a;
+wire [8:0]  ss_p_a;
 wire [15:0] ss_p_d, ss_p_q;
 `ifdef SIM_PORT
 wire        ss_save = t_ss_save, ss_load = t_ss_load, ss_go = t_ss_go;
@@ -1126,9 +1128,10 @@ wire        ss_save = 1'b0, ss_load = 1'b0, ss_go = 1'b0;
 // The clean point: the DMAC off the bus, no raster copy or graphics fast clear under way, vidcont at
 // its rest below the picture (its line fetch over, none asked for), the keyboard at rest at both ends
 // (KBCONV and pocket_kbd: nothing to send, under way or waited for), the FM chip done with its last
-// register write (about 16 us), and no sector passing between pocket_disk and the floppy emulator, which the freeze stops whole
-// (pocket_disk goes on, but with nothing asked of it); the engine adds vertical blank
-wire        ss_clean = ~ss_dma_bus & ~ss_vidbusy & ss_kbidle & kbd_idle & ~ss_opmbusy & ~(|mist_rd[1:0]) & ~(|mist_wr[1:0]) & ~(|mist_ack);
+// register write (about 16 us), and no sector passing between pocket_disk and the floppy emulator (its handshake,
+// 51 us at most; a card command under way doesn't count: pocket_disk goes on with it, holding what it brings until
+// the let-go, and the emulator's wait for it is in the chain); the engine adds vertical blank
+wire        ss_clean = ~ss_dma_bus & ~ss_vidbusy & ss_kbidle & kbd_idle & ~ss_opmbusy & ~disk_taking;
 
 x68k_state u_state (
     .clk        (clk40),
@@ -1137,7 +1140,7 @@ x68k_state u_state (
     .ss_load    (ss_load),
     .ss_go      (ss_go),
     .ss_status  (ss_status),
-    .w_addr     (8'd0),
+    .w_addr     (10'd0),
     .w_rd       (1'b0),
     .w_wr       (1'b0),
     .w_di       (16'd0),

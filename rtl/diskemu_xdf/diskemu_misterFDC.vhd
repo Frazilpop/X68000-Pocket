@@ -68,6 +68,20 @@ port(
 	fdc_ismode	:in std_logic	:='1';
 	fdc_sys_ce	:in std_logic	:='1';
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
+	-- a save state's port, while frozen: a chain through the controller and this emulator's card side
+	-- (from ss_si to ss_so; ss_cap takes the states' images, ss_com puts them back), and the sector
+	-- buffer by words (ss_pa a word of its 256, high byte first); ss_rst resets what the chain carries
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
+	ss_pen	:in std_logic := '0';
+	ss_pa	:in std_logic_vector(7 downto 0) := (others=>'0');
+	ss_pwr	:in std_logic := '0';
+	ss_pd	:in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_pq	:out std_logic_vector(15 downto 0);
 
 	fdc_rxN		:in std_logic_Vector(7 downto 0);
 	fdc_sync	:in std_logic_vector(1 downto 0)	:=(others=>'0');	-- write the buffer out, if it holds that drive's write
@@ -201,8 +215,8 @@ signal	dim_sects_0		:std_logic_vector(fdc_wsect-1 downto 0);
 signal	dim_sects_1		:std_logic_vector(fdc_wsect-1 downto 0);
 signal	dim_rxN_0		:std_logic_vector(7 downto 0);
 signal	dim_rxN_1		:std_logic_vector(7 downto 0);
-signal	dim_imgsize_0	:std_logic_vector(31 downto 0);
-signal	dim_imgsize_1	:std_logic_vector(31 downto 0);
+signal	dim_is1681_0	:std_logic;	-- the image is 0x168100 bytes long (all that was kept of its size)
+signal	dim_is1681_1	:std_logic;
 signal	act_tracks		:std_logic_vector(fdc_wtrack-1 downto 0);
 signal	act_sects		:std_logic_vector(fdc_wsect-1 downto 0);
 signal	act_ismode		:std_logic;
@@ -230,9 +244,18 @@ signal	buf_addr2		:std_logic_vector(8 downto 0);
 signal	fdcsectwr	:std_logic;
 signal	lba_fdc			:std_logic_vector(31 downto 0);
 signal	cur_flba		:std_logic_vector(31 downto 0);
-signal	fdc_lunit		:integer range 0 to 2;
-signal	fdc_punit		:integer range 0 to 2;
-signal	fdc_cunit		:integer range 0 to 2;
+signal	fdc_lunit		:integer range 0 to 3;	-- a power of two's range: a save state's chain passes through them
+signal	fdc_punit		:integer range 0 to 3;
+signal	fdc_cunit		:integer range 0 to 3;
+-- a save state's: the card requests as signals the chain reads, the states' images, the links, the buffer's port
+signal	fd_rd_i,fd_wr_i	:std_logic_vector(1 downto 0);
+signal	ss_bst		:std_logic_vector(3 downto 0);
+signal	ss_est		:std_logic_vector(2 downto 0);
+signal	ss_c1,ss_c2	:std_logic;
+signal	ss_frst		:std_logic;
+signal	buf_a1,buf_a2	:std_logic_vector(8 downto 0);
+signal	buf_d1,buf_d2	:std_logic_vector(7 downto 0);
+signal	buf_w1,buf_w2	:std_logic;
 
 signal	fdc_busy		:std_logic;
 --SASI
@@ -346,6 +369,11 @@ port(
 	bitsft	:in std_logic;
 	sys_ce	:in std_logic	:='1';
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
 	clk		:in std_logic;
 	rstn	:in std_logic
 );
@@ -513,9 +541,15 @@ begin
 		bitsft	=>fdc_bitsft,
 		sys_ce	=>fdc_sys_ce,
 		ss_frz	=>ss_frz,
+		ss_sh	=>ss_sh,
+		ss_cap	=>ss_cap,
+		ss_com	=>ss_com,
+		ss_si	=>ss_si,
+		ss_so	=>ss_c1,
 		clk		=>sclk,
-		rstn	=>prstn
+		rstn	=>ss_frst
 	);
+	ss_frst<=prstn and not ss_rst;
 	
 	fdc_readonlys<=	fdc_readonly(0) when fdc_unit(0)='1' else
 					fdc_readonly(1) when fdc_unit(1)='1' else
@@ -590,15 +624,24 @@ begin
 	fdc_sectsize<=fdc_sectsizeb;
 
 	fdcsectwr<=		mist_buffwr when emustate=es_fdc else '0';
+	-- while frozen, a save state's port has both of the buffer's sides: a word's high byte on the card's,
+	-- its low byte on the controller's
+	buf_a1<=ss_pa & '0' when ss_pen='1' else mist_buffaddr;
+	buf_d1<=ss_pd(15 downto 8) when ss_pen='1' else mist_buffdout;
+	buf_w1<=ss_pwr when ss_pen='1' else fdcsectwr;
+	buf_a2<=ss_pa & '1' when ss_pen='1' else buf_addr2;
+	buf_d2<=ss_pd(7 downto 0) when ss_pen='1' else fdc_sectwrdat;
+	buf_w2<=ss_pwr when ss_pen='1' else fdcbufwr;
+	ss_pq<=fdc_bufodat & fdc_sectrddat;
 	fdcbuf	:dpssram generic map(9,8)port map(
-		addr1	=>mist_buffaddr,
-		wdat1	=>mist_buffdout,
-		wr1	=>fdcsectwr,
+		addr1	=>buf_a1,
+		wdat1	=>buf_d1,
+		wr1	=>buf_w1,
 		rdat1	=>fdc_bufodat,
 
-		addr2	=>buf_addr2,
-		wdat2	=>fdc_sectwrdat,
-		wr2	=>fdcbufwr,
+		addr2	=>buf_a2,
+		wdat2	=>buf_d2,
+		wr2	=>buf_w2,
 		rdat2	=>fdc_sectrddat,
 		
 		clk		=>sclk
@@ -615,14 +658,15 @@ begin
 	process(sclk,srstn)
 	variable wrote	:std_logic;
 	variable swait	:integer range 0 to 2;
+	variable ssc	:std_logic_vector(60 downto 0);
 	begin
-		if(srstn='0')then
+		if(srstn='0' or ss_rst='1')then
 			fdcbufstate<=ss_idle;
 			lba_fdc<=(others=>'0');
 			cur_flba<=(others=>'1');
 			wrote:='0';
-			mist_rd(bit_fd1 downto bit_fd0)<=(others=>'0');
-			mist_wr(bit_fd1 downto bit_fd0)<=(others=>'0');	-- both, as mist_rd: with fd1 left out, GHDL's synthesis drops the process's clock and the harness never writes
+			fd_rd_i<=(others=>'0');
+			fd_wr_i<=(others=>'0');	-- both, as fd_rd_i: with fd1 left out, GHDL's synthesis drops the process's clock and the harness never writes
 			fdcbufwr<='0';
 			fdcdone<='0';
 			swait:=0;
@@ -635,7 +679,37 @@ begin
 			dim_rxN_1<=x"03";
 			fdc_wrote<='0';
 		elsif(sclk' event and sclk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_cap='1')then
+				ss_bst<=conv_std_logic_vector(sbufstate_t'pos(fdcbufstate),4);
+			elsif(ss_sh='1')then
+				-- the chain (lba_fdc's high bits are always 0, cur_flba's copy its bit 12; swait is never set)
+				ssc:=ss_bst & lba_fdc(11 downto 0) & cur_flba(12 downto 0) & wrote & fd_rd_i & fd_wr_i & fdcbufwr & fdcdone & conv_std_logic_vector(fdc_lunit,2) & conv_std_logic_vector(fdc_punit,2) & dim_hdr_reading & conv_std_logic_vector(dim_hdr_funit,1) & dim_sects_0 & dim_sects_1 & dim_rxN_0(1 downto 0) & dim_rxN_1(1 downto 0) & dim_is2hde_0 & dim_is2hde_1 & dim_is2hs_0 & dim_is2hs_1 & fdc_wrote;
+				ssc:=ssc(59 downto 0) & ss_c1;
+				ss_bst<=ssc(60 downto 57);
+				lba_fdc(11 downto 0)<=ssc(56 downto 45);
+				cur_flba(31 downto 13)<=(others=>ssc(44));
+				cur_flba(12 downto 0)<=ssc(44 downto 32);
+				wrote:=ssc(31);
+				fd_rd_i<=ssc(30 downto 29);
+				fd_wr_i<=ssc(28 downto 27);
+				fdcbufwr<=ssc(26);
+				fdcdone<=ssc(25);
+				fdc_lunit<=conv_integer(ssc(24 downto 23));
+				fdc_punit<=conv_integer(ssc(22 downto 21));
+				dim_hdr_reading<=ssc(20);
+				dim_hdr_funit<=conv_integer(ssc(19 downto 19));
+				dim_sects_0<=ssc(18 downto 14);
+				dim_sects_1<=ssc(13 downto 9);
+				dim_rxN_0(1 downto 0)<=ssc(8 downto 7);
+				dim_rxN_1(1 downto 0)<=ssc(6 downto 5);
+				dim_is2hde_0<=ssc(4);
+				dim_is2hde_1<=ssc(3);
+				dim_is2hs_0<=ssc(2);
+				dim_is2hs_1<=ssc(1);
+				fdc_wrote<=ssc(0);
+			elsif(ss_com='1')then
+				fdcbufstate<=sbufstate_t'val(conv_integer(ss_bst));
+			elsif(ss_frz='0')then	-- the freeze
 			fdcbufwr<='0';
 			fdcdone<='0';
 			if(cache_clr='1')then
@@ -655,10 +729,10 @@ begin
 						fdc_lunit<=2;
 						lba_fdc<=(others=>'0');
 						if(dim_hdr_req2(0)='1')then
-							mist_rd(bit_fd0)<='1';
+							fd_rd_i(0)<='1';
 							dim_hdr_funit<=0;
 						else
-							mist_rd(bit_fd1)<='1';
+							fd_rd_i(1)<='1';
 							dim_hdr_funit<=1;
 						end if;
 						fdcbufstate<=ss_dimhdr;
@@ -668,9 +742,9 @@ begin
 							if(wrote='1')then
 								case fdc_lunit is
 								when 0 =>
-									mist_wr(bit_fd0)<='1';
+									fd_wr_i(0)<='1';
 								when 1 =>
-									mist_wr(bit_fd1)<='1';
+									fd_wr_i(1)<='1';
 								when others =>
 								end case;
 								fdcbufstate<=ss_rwrite;
@@ -680,9 +754,9 @@ begin
 								lba_fdc<=fdc_lba;
 								case fdc_cunit is
 								when 0 =>
-									mist_rd(bit_fd0)<='1';
+									fd_rd_i(0)<='1';
 								when 1 =>
-									mist_rd(bit_fd1)<='1';
+									fd_rd_i(1)<='1';
 								when others =>
 								end case;
 								fdcbufstate<=ss_read;
@@ -699,9 +773,9 @@ begin
 							if(wrote='1')then
 								case fdc_lunit is
 								when 0 =>
-									mist_wr(bit_fd0)<='1';
+									fd_wr_i(0)<='1';
 								when 1 =>
-									mist_wr(bit_fd1)<='1';
+									fd_wr_i(1)<='1';
 								when others =>
 								end case;
 								fdcbufstate<=ss_write;
@@ -711,9 +785,9 @@ begin
 								fdc_lunit<=fdc_cunit;
 								case fdc_cunit is
 								when 0 =>
-									mist_rd(bit_fd0)<='1';
+									fd_rd_i(0)<='1';
 								when 1 =>
-									mist_rd(bit_fd1)<='1';
+									fd_rd_i(1)<='1';
 								when others =>
 								end case;
 								fdcbufstate<=ss_wread;
@@ -724,9 +798,9 @@ begin
 						if(wrote='1')then
 							case fdc_lunit is
 							when 0 =>
-								mist_wr(bit_fd0)<='1';
+								fd_wr_i(0)<='1';
 							when 1 =>
-								mist_wr(bit_fd1)<='1';
+								fd_wr_i(1)<='1';
 							when others =>
 							end case;
 							fdcbufstate<=ss_sync;
@@ -738,9 +812,9 @@ begin
 					if(mist_ack(bit_fd1 downto bit_fd0)/="00")then
 						case fdc_lunit is
 						when 0 =>
-							mist_wr(bit_fd0)<='0';
+							fd_wr_i(0)<='0';
 						when 1 =>
-							mist_wr(bit_fd1)<='0';
+							fd_wr_i(1)<='0';
 						when others =>
 						end case;
 						fdcbufstate<=ss_rwrite2;
@@ -753,9 +827,9 @@ begin
 						fdc_lunit<=fdc_punit;
 						case fdc_punit is
 						when 0 =>
-							mist_rd(bit_fd0)<='1';
+							fd_rd_i(0)<='1';
 						when 1 =>
-							mist_rd(bit_Fd1)<='1';
+							fd_rd_i(1)<='1';
 						when others =>
 						end case;
 						fdcbufstate<=ss_read;
@@ -764,9 +838,9 @@ begin
 					if(mist_ack(bit_fd1 downto bit_fd0)/="00")then
 						case fdc_punit is
 						when 0 =>
-							mist_rd(bit_fd0)<='0';
+							fd_rd_i(0)<='0';
 						when 1 =>
-							mist_rd(bit_fd1)<='0';
+							fd_rd_i(1)<='0';
 						when others =>
 						end case;
 						fdcbufstate<=ss_read2;
@@ -780,9 +854,9 @@ begin
 					if(mist_ack(bit_fd1 downto bit_fd0)/="00")then
 						case fdc_lunit is
 						when 0 =>
-							mist_wr(bit_fd0)<='0';
+							fd_wr_i(0)<='0';
 						when 1 =>
-							mist_wr(bit_fd1)<='0';
+							fd_wr_i(1)<='0';
 						when others =>
 						end case;
 						fdcbufstate<=ss_write2;
@@ -794,9 +868,9 @@ begin
 						fdc_lunit<=fdc_punit;
 						case fdc_punit is
 						when 0 =>
-							mist_rd(bit_fd0)<='1';
+							fd_rd_i(0)<='1';
 						when 1 =>
-							mist_rd(bit_fd1)<='1';
+							fd_rd_i(1)<='1';
 						when others =>
 						end case;
 						wrote:='0';
@@ -806,9 +880,9 @@ begin
 					if(mist_ack(bit_fd1 downto bit_fd0)/="00")then
 						case fdc_lunit is
 						when 0 =>
-							mist_rd(bit_fd0)<='0';
+							fd_rd_i(0)<='0';
 						when 1 =>
-							mist_rd(bit_fd1)<='0';
+							fd_rd_i(1)<='0';
 						when others =>
 						end case;
 						fdcbufstate<=ss_wread2;
@@ -824,9 +898,9 @@ begin
 					if(mist_ack(bit_fd1 downto bit_fd0)/="00")then
 						case fdc_lunit is
 						when 0 =>
-							mist_wr(bit_fd0)<='0';
+							fd_wr_i(0)<='0';
 						when 1 =>
-							mist_wr(bit_fd1)<='0';
+							fd_wr_i(1)<='0';
 						when others =>
 						end case;
 						fdcbufstate<=ss_sync2;
@@ -840,8 +914,8 @@ begin
 				when ss_dimhdr =>
 					if(mist_ack(bit_fd1 downto bit_fd0)/="00")then
 						case dim_hdr_funit is
-						when 0 => mist_rd(bit_fd0)<='0';
-						when 1 => mist_rd(bit_fd1)<='0';
+						when 0 => fd_rd_i(0)<='0';
+						when 1 => fd_rd_i(1)<='0';
 						end case;
 						fdcbufstate<=ss_dimhdr2;
 					end if;
@@ -874,13 +948,13 @@ begin
 						end if;
 					when x"02" =>
 						if(dim_hdr_funit=0)then
-							if(dim_imgsize_0=x"00168100")then
+							if(dim_is1681_0='1')then
 								dim_sects_0<="01001"; dim_rxN_0<=x"03"; dim_is2hde_0<='0'; dim_is2hs_0<='1';
 							else
 								dim_sects_0<="01111"; dim_rxN_0<=x"02"; dim_is2hde_0<='0';
 							end if;
 						else
-							if(dim_imgsize_1=x"00168100")then
+							if(dim_is1681_1='1')then
 								dim_sects_1<="01001"; dim_rxN_1<=x"03"; dim_is2hde_1<='0'; dim_is2hs_1<='1';
 							else
 								dim_sects_1<="01111"; dim_rxN_1<=x"02"; dim_is2hde_1<='0';
@@ -1146,8 +1220,9 @@ begin
 	variable dim_hdr_drv	:integer range 0 to 1;
 	variable extsync	:std_logic;		-- a sync from fdc_sync waits its turn
 	variable extsyncing	:std_logic;		-- and is under way
+	variable ssc	:std_logic_vector(98 downto 0);
 	begin
-		if(srstn='0')then
+		if(srstn='0' or ss_rst='1')then
 			extsync:='0';
 			extsyncing:='0';
 			fdc_lsync<=(others=>'0');
@@ -1165,8 +1240,8 @@ begin
 			is_dim<="00";
 			bpt_0<="10000000000000"; nat_rxN_0<=x"03";
 			bpt_1<="10000000000000"; nat_rxN_1<=x"03";
-			dim_imgsize_0<=(others=>'0');
-			dim_imgsize_1<=(others=>'0');
+			dim_is1681_0<='0';
+			dim_is1681_1<='0';
 			dim_hdr_pend:="00";
 			dim_hdr_active:='0';
 			dim_hdr_drv:=0;
@@ -1188,7 +1263,45 @@ begin
 			sasien<='0';
 			fdc_readonly<=(others=>'0');
 		elsif(sclk' event and sclk='1')then
-			if(ss_frz='0')then	-- the freeze
+			if(ss_cap='1')then
+				ss_est<=conv_std_logic_vector(emustate_t'pos(emustate),3);
+			elsif(ss_sh='1')then
+				-- the chain (SASI, the SRAM's load and store and their requests stay at rest here: nothing mounts them)
+				ssc:=ss_est & extsync & extsyncing & fdc_lsync & lmount(1 downto 0) & fdrpend & fdwpend & fdspend & fdc_bufbusy & fdc_rdreq2 & fdc_wrreq2 & fdc_syreq2 & fdc_indiskb & is_dim & bpt_0(13 downto 10) & bpt_1(13 downto 10) & nat_rxN_0(0) & nat_rxN_1(0) & dim_is1681_0 & dim_is1681_1 & dim_hdr_pend & dim_hdr_active & conv_std_logic_vector(dim_hdr_drv,1) & dim_hdr_req2 & cache_clr & conv_std_logic_vector(ej_cnt0,25) & conv_std_logic_vector(ej_cnt1,25) & ej_kind0 & ej_kind1 & fdc_readonly;
+				ssc:=ssc(97 downto 0) & ss_c2;
+				ss_est<=ssc(98 downto 96);
+				extsync:=ssc(95);
+				extsyncing:=ssc(94);
+				fdc_lsync<=ssc(93 downto 92);
+				lmount(1 downto 0):=ssc(91 downto 90);
+				fdrpend:=ssc(89 downto 88);
+				fdwpend:=ssc(87 downto 86);
+				fdspend:=ssc(85 downto 84);
+				fdc_bufbusy<=ssc(83);
+				fdc_rdreq2<=ssc(82 downto 81);
+				fdc_wrreq2<=ssc(80 downto 79);
+				fdc_syreq2<=ssc(78 downto 77);
+				fdc_indiskb<=ssc(76 downto 75);
+				is_dim<=ssc(74 downto 73);
+				bpt_0(13 downto 10)<=ssc(72 downto 69);
+				bpt_1(13 downto 10)<=ssc(68 downto 65);
+				nat_rxN_0(0)<=ssc(64);
+				nat_rxN_1(0)<=ssc(63);
+				dim_is1681_0<=ssc(62);
+				dim_is1681_1<=ssc(61);
+				dim_hdr_pend:=ssc(60 downto 59);
+				dim_hdr_active:=ssc(58);
+				dim_hdr_drv:=conv_integer(ssc(57 downto 57));
+				dim_hdr_req2<=ssc(56 downto 55);
+				cache_clr<=ssc(54);
+				ej_cnt0<=conv_integer(ssc(53 downto 29));
+				ej_cnt1<=conv_integer(ssc(28 downto 4));
+				ej_kind0<=ssc(3);
+				ej_kind1<=ssc(2);
+				fdc_readonly<=ssc(1 downto 0);
+			elsif(ss_com='1')then
+				emustate<=emustate_t'val(conv_integer(ss_est));
+			elsif(ss_frz='0')then	-- the freeze
 			fdc_rdreq2<=(others=>'0');
 			fdc_wrreq2<=(others=>'0');
 			fdc_syreq2<=(others=>'0');
@@ -1208,7 +1321,7 @@ begin
 					fdc_indiskb(0)<='0';
 					ej_cnt0<=sclkfreq*400; ej_kind0<='1';
 					fdc_readonly(0)<=mist_readonly(bit_fd0);
-					dim_imgsize_0<=mist_imgsize(31 downto 0);
+					if(mist_imgsize(31 downto 0)=x"00168100")then dim_is1681_0<='1'; else dim_is1681_0<='0'; end if;
 					if(mist_imgsize(31 downto 0)=x"00168100")then
 						bpt_0<="10010000000000"; nat_rxN_0<=x"03";
 					elsif(mist_imgsize(31 downto 0)=x"0012C100")then
@@ -1242,7 +1355,7 @@ begin
 					fdc_indiskb(1)<='0';
 					ej_cnt1<=sclkfreq*400; ej_kind1<='1';
 					fdc_readonly(1)<=mist_readonly(bit_fd1);
-					dim_imgsize_1<=mist_imgsize(31 downto 0);
+					if(mist_imgsize(31 downto 0)=x"00168100")then dim_is1681_1<='1'; else dim_is1681_1<='0'; end if;
 					if(mist_imgsize(31 downto 0)=x"00168100")then
 						bpt_1<="10010000000000"; nat_rxN_1<=x"03";
 					elsif(mist_imgsize(31 downto 0)=x"0012C100")then
@@ -1467,6 +1580,11 @@ begin
 	end process;
 	
 	fdc_indisk<=fdc_indiskb;
+	mist_rd(bit_fd1 downto bit_fd0)<=fd_rd_i;
+	mist_wr(bit_fd1 downto bit_fd0)<=fd_wr_i;
+	-- the chain: ss_si, the controller, the buffer's card side, its requests and mounts, ss_so
+	ss_c2<=ss_bst(3);
+	ss_so<=ss_est(2);
 	busy<=	sasi_bufbusy or fdc_bufbusy or fdc_busy;
 						
 end rtl;

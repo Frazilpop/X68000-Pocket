@@ -242,7 +242,7 @@ port(
 	ss_so       :out std_logic;
 	ss_clen     :out std_logic_vector(10 downto 0);
 	ss_pen      :in std_logic := '0';
-	ss_pa       :in std_logic_vector(7 downto 0) := (others=>'0');
+	ss_pa       :in std_logic_vector(8 downto 0) := (others=>'0');	-- 000-01F the DMAC's store, 100-1FF the floppy's sector buffer
 	ss_pwr      :in std_logic := '0';
 	ss_pd       :in std_logic_vector(15 downto 0) := (others=>'0');
 	ss_pq       :out std_logic_vector(15 downto 0);
@@ -271,8 +271,12 @@ signal render_hb, render_vb :std_logic;
 signal ss_pen_dma, ss_pwr_dma :std_logic;
 signal ss_pq_dma :std_logic_vector(15 downto 0);
 -- the chain: ss_si, the DMAC, the MFP, vidcont, the CRTC, the MSM6258, the PPI, INTcont, IOcont,
--- contcont, the FM chip's timers and phase, the SCC, ss_so
+-- contcont, the FM chip's timers and phase, the SCC, the floppy controller and its disk emulator, the
+-- disk-out latches, ss_so
 signal ss_so_dma, ss_so_mfp, ss_so_vid, ss_so_crtc, ss_so_pcm, ss_so_ppi, ss_so_int, ss_so_io, ss_so_cont, ss_so_opm :std_logic;
+signal ss_so_scc, ss_so_fdc :std_logic;
+signal ss_pen_fd :std_logic;
+signal ss_pq_fd :std_logic_vector(15 downto 0);
 signal ss_clen_dma :std_logic_vector(10 downto 0);
 constant MFP_CLEN :integer := 176;	-- 143, then the keyboard controller's 33
 constant VID_CLEN :integer := 50;
@@ -281,6 +285,7 @@ constant PCM_CLEN :integer := 64;
 constant SYS_CLEN :integer := 36 + 21 + 10 + 7;	-- the PPI, INTcont, IOcont, contcont (context+5)
 constant OPM_CLEN :integer := 22 + 38;			-- IKAOPM's timing generator, its timers
 constant SCC_CLEN :integer := 48;
+constant FDC_CLEN :integer := 16 + 116 + 1 + 2 + 134 + 4 + 84 + 4*24 + 61 + 99 + 4;	-- fdc_mister's six processes, seekcont, the four heads, the emulator's two, the latches
 signal vid_ssidle :std_logic;
 signal scan_video_mode :std_logic_vector(1 downto 0);
 signal pixel_ce_pipe :std_logic_vector(1 downto 0);
@@ -1924,6 +1929,17 @@ port(
 	fdc_ismode	:in std_logic	:='1';
 	fdc_sys_ce	:in std_logic	:='1';
 	ss_frz	:in std_logic := '0';	-- a save state's freeze: every clocked process stands still
+	ss_sh	:in std_logic := '0';
+	ss_cap	:in std_logic := '0';
+	ss_com	:in std_logic := '0';
+	ss_si	:in std_logic := '0';
+	ss_so	:out std_logic;
+	ss_rst	:in std_logic := '0';
+	ss_pen	:in std_logic := '0';
+	ss_pa	:in std_logic_vector(7 downto 0) := (others=>'0');
+	ss_pwr	:in std_logic := '0';
+	ss_pd	:in std_logic_vector(15 downto 0) := (others=>'0');
+	ss_pq	:out std_logic_vector(15 downto 0);
 	fdc_rxN		:in std_logic_Vector(7 downto 0);
 	fdc_sync	:in std_logic_vector(1 downto 0)	:=(others=>'0');
 	fdc_dirty	:out std_logic;
@@ -3203,9 +3219,10 @@ begin
 		ss_pq	=>ss_pq_dma
 	);
 	-- the save state's word port: 00-1F the DMAC's store
-	ss_pen_dma<=ss_pen when ss_pa(7 downto 5)="000" else '0';
-	ss_pwr_dma<=ss_pwr when ss_pa(7 downto 5)="000" else '0';
-	ss_pq<=ss_pq_dma;
+	ss_pen_dma<=ss_pen when ss_pa(8 downto 5)="0000" else '0';
+	ss_pwr_dma<=ss_pwr when ss_pa(8 downto 5)="0000" else '0';
+	ss_pen_fd<=ss_pen and ss_pa(8);
+	ss_pq<=ss_pq_fd when ss_pa(8)='1' else ss_pq_dma;
 
 	i3delay	:delayer generic map(3)port map(dma_int,INT3,sysclk,sys_ce,srstn);
 
@@ -4445,12 +4462,17 @@ begin
 
 	pFDACTIVE(0) <= FD_MOTOR when FD_USEL="00" else '0';
 	pFDACTIVE(1) <= FD_MOTOR when FD_USEL="01" else '0';
+	-- on the raw clock: held by a save state's freeze, its 4 bits last on the chain (ss_prst bit 16 with the floppy)
 	process(sysclk, srstn)
 	begin
-		if(srstn='0')then
+		if(srstn='0' or ss_prst(16)='1')then
 			fd_indisk_prev <= (others=>'0');
 			fd_eject_latch <= (others=>'0');
 		elsif(rising_edge(sysclk))then
+			if(ss_sh='1')then
+				fd_indisk_prev <= fd_indisk_prev(0) & ss_so_fdc;
+				fd_eject_latch <= fd_eject_latch(0) & fd_indisk_prev(1);
+			elsif(ss_freeze='0')then
 			for i in 0 to 1 loop
 				if(FDC_indisk(i)='1')then
 					fd_eject_latch(i)<='0';
@@ -4459,8 +4481,10 @@ begin
 				end if;
 			end loop;
 			fd_indisk_prev <= FDC_indisk;
+			end if;
 		end if;
 	end process;
+	ss_so <= fd_eject_latch(1);
 	pFDEJECTED <= fd_eject_latch;
 	pFDEJECTCMD <= FDC_eject(1 downto 0);
 
@@ -4656,7 +4680,7 @@ begin
 		ss_rst	=>ss_prst(4),
 		ss_kbrst =>ss_prst(8)
 	);
-	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN + PCM_CLEN + SYS_CLEN + OPM_CLEN + SCC_CLEN;
+	ss_clen<=ss_clen_dma + MFP_CLEN + VID_CLEN + CRTC_CLEN + PCM_CLEN + SYS_CLEN + OPM_CLEN + SCC_CLEN + FDC_CLEN;
 	
 	scc_u	:scc generic map(
 		CLKCYC	=>SCFREQ
@@ -4680,7 +4704,7 @@ begin
 		ce      =>sys_ce,
 		ss_sh	=>ss_sh,
 		ss_si	=>ss_so_opm,
-		ss_so	=>ss_so,
+		ss_so	=>ss_so_scc,
 		ss_rst	=>ss_prst(15),
 		rstn	=>srstn
 	);
@@ -5280,6 +5304,17 @@ begin
 		fdc_ismode	=>'0',
 		fdc_sys_ce	=>sys_ce,
 		ss_frz		=>ss_freeze,
+		ss_sh		=>ss_sh,
+		ss_cap		=>ss_cap,
+		ss_com		=>ss_com,
+		ss_si		=>ss_so_scc,
+		ss_so		=>ss_so_fdc,
+		ss_rst		=>ss_prst(16),
+		ss_pen		=>ss_pen_fd,
+		ss_pa		=>ss_pa(7 downto 0),
+		ss_pwr		=>ss_pwr and ss_pen_fd,
+		ss_pd		=>ss_pd,
+		ss_pq		=>ss_pq_fd,
 
 		fdc_rxN		=>x"03",
 		fdc_sync	=>pFDSYNC,
