@@ -357,6 +357,7 @@ module x68k_file (
     wire [7:0]  rp_reg = rp_s[8] ? rp_s[7:0] : (rp_s == 9'h0E8) ? 8'h19 : (rp_s == 9'h0E9) ? shr_d[7:0] : 8'h08;
     wire [15:0] rp_val = shr_d & rp_mask(rp_s);
     reg  [3:0]  rp_ph;
+    wire [17:0] rp_rng = rp_range(rp_ph);                // Quartus takes no part-select of a call
     reg  [8:0]  rp_s;
     reg         rp_step;
 
@@ -930,7 +931,7 @@ module x68k_file (
             // the shadow written back, slot by slot in the replay's order, each lane the program wrote
             if (sub == 3'd0) begin
                 if (rp_ph == 4'd12) begin tmr <= 28'd0; st <= S_LD_SET; end
-                else begin rp_s <= rp_range(rp_ph)[17:9]; sub <= 3'd1; end
+                else begin rp_s <= rp_rng[17:9]; sub <= 3'd1; end
             end
             else if (sub == 3'd1) begin shr_a <= rp_s; sub <= 3'd2; end
             else if (sub == 3'd2) sub <= 3'd3;           // the slot's words, two clocks on
@@ -966,7 +967,7 @@ module x68k_file (
             end
             else if (sub == 3'd6) begin
                 // the next slot
-                if (rp_s == rp_range(rp_ph)[8:0]) begin rp_ph <= rp_ph + 4'd1; sub <= 3'd0; end
+                if (rp_s == rp_rng[8:0]) begin rp_ph <= rp_ph + 4'd1; sub <= 3'd0; end
                 else begin rp_s <= rp_s + 9'd1; sub <= 3'd1; end
             end
         end

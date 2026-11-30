@@ -58,6 +58,7 @@ signal	INTVECT	:std_logic_vector(7 downto 2);
 signal	INTx	:std_logic_vector(3 downto 0);
 signal	INTmask	:std_logic_vector(3 downto 0);
 signal	INTn	:std_logic_vector(1 downto 0);
+signal	int_r	:std_logic;	-- int, read back by the chain
 signal	fdd_int	:std_logic;
 signal	fdd_intt:std_logic;
 signal	ADDRx	:std_logic_vector(23 downto 0);
@@ -113,6 +114,7 @@ begin
 	end process;
 	
 	ss_so<=INTn(1);
+	int<=int_r;
 
 	fdd_intt<=diskins(3) or diskins(2) or diskins(1) or diskins(0) or diskeject(3) or diskeject(2) or diskeject(1) or diskeject(0);
 	
@@ -153,12 +155,12 @@ begin
 		if rising_edge(clk) then
 			if(rstn='0' or ss_rst='1')then
 				INTn<=(others=>'0');
-				int<='0';
+				int_r<='0';
 			elsif(ss_sh='1')then
-				int<=iackl;
-				INTn<=INTn(0) & int;
+				int_r<=iackl;
+				INTn<=INTn(0) & int_r;
 			elsif(ce = '1')then
-				int<='0';
+				int_r<='0';
 				INTn<=(others=>'0');
 				for i in 0 to 3 loop
 					if(INTmask(i)='1' and INTx(i)='1')then
@@ -174,7 +176,7 @@ begin
 						when others =>
 							INTn<="00";
 						end case;
-						int<='1';
+						int_r<='1';
 					end if;
 				end loop;
 			end if;
