@@ -943,6 +943,7 @@ static void fork_tick() {
 }
 #endif
 
+#ifdef SIM_PORT
 // --state-save, --state-load: a save state's let-go, in the run that saved and in a loaded one. From there each
 // writes the same records as a fork's runs (trace_after.txt, times_after.txt, pcm_after.txt, sound_writes_after.txt,
 // and frames_after.txt numbered from the let-go), so tools/pocket/state_compare.py sets them side by side.
@@ -1029,6 +1030,7 @@ static void state_tick() {
     }
     st_q = st;
 }
+#endif
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
@@ -1201,9 +1203,7 @@ int main(int argc, char **argv) {
 #ifdef SIM_PORT
                 if (opt.state_fork >= 0) fork_tick();
                 if (opt.state_save >= 0 || opt.state_load >= 0 || opt.state_save2 >= 0 || opt.state_save2_us >= 0) state_tick();
-#endif
                 if (io_log_f && t->t_fd != fd_q) { fd_q = t->t_fd; fprintf(io_log_f, "%d fd %03x %.6f\n", frame_no, fd_q, now_fs * 1e-15); }
-#ifdef SIM_PORT
                 if (gv_clr_pending) { t->t_clr = 0; gv_clr_pending = false; }
                 // the scaler's view (Analogue: Bus Communication, VIDEO): a pixel on each clock with DE
                 // high and SKIP low; the word on the first clock after DE falls, the last such in a line
