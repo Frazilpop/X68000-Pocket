@@ -95,6 +95,9 @@ static struct {
     int state_save2 = -1;          // --state-resave F FILE: a second Memory, at frame F of this run (a loaded one read back)
     double state_save2_us = -1;    // --state-resave-us U FILE: the second Memory U us after the first let-go (save's or load's)
     std::string state_save2_file;
+    double hold_read_us = -1;      // --hold-read-at-load US: with --state-load, a disk read posted from the load's frame on is
+                                   //   taken and held; the load goes in over it and the read is answered US us after
+                                   //   Savestate Load ok (before or after the let-go), as a card slow to answer would
 } opt;
 
 static double sim_us() { return now_fs * 1e-9; }
@@ -393,6 +396,28 @@ static FILE *apf_log_f;
 static bool menu_now, menu_want;
 static int drive0_want = 0, drive1_want = 1, overlay_want = 0, reset_want = 0, reload_want = 0, keyset_want = 0;
 static int drive0_now = 0, drive1_now = 1, overlay_now = 0, keyset_now = 0;
+// --hold-read-at-load: the read held across the load
+static bool hr_on;
+static uint32_t hr_cmd, hr_id, hr_off, hr_addr, hr_len;
+static int hr_err;
+static double hr_t0, hr_took;
+static int hr_watch;                // state_tick prints pocket_disk's states from the load until a sector is poured after the let-go
+static int disk_st() { return t->rootp->sim_port__DOT__u_core__DOT__u_disk__DOT__st; }
+// the held read answered: its bytes into the window, then 'ok'
+#define HR_ANSWER(when) do { \
+    auto *file_ = slot_file(hr_id); \
+    printf("APF: the held read (id %u off %u) answered %s at %.1f us, %.1f us after it was taken; pocket_disk in state %d, dropping %d\n", \
+           hr_id, hr_off, when, sim_us(), sim_us() - hr_t0, disk_st(), (int)t->rootp->sim_port__DOT__u_core__DOT__u_disk__DOT__dropping); \
+    if (!hr_err) for (uint32_t i_ = 0; i_ < hr_len; i_ += 4) { \
+        const uint8_t *p_ = file_->data() + hr_off + i_; \
+        BR_WR(hr_addr + i_, (uint32_t)((p_[0] << 24) | (p_[1] << 16) | (p_[2] << 8) | p_[3])); \
+    } \
+    sectors_read++; \
+    { double d_ = sim_us() - hr_t0; sector_time_sum += d_; if (d_ > sector_time_max) sector_time_max = d_; } \
+    BR_WR(0xF8001000, 0x6F6B0000u | hr_err); \
+    if (apf_log_f) { fprintf(apf_log_f, "%.1f %04x id %u off %u len %u err %d frame %d held\n", sim_us(), hr_cmd, hr_id, hr_off, hr_len, hr_err, frame_no); fflush(apf_log_f); } \
+    hr_on = false; fflush(stdout); \
+} while (0)
 
 static Co apf_main() {
     uint32_t v;
@@ -515,7 +540,7 @@ startup:
             }
         }
         // a Memory loaded: the file written, Savestate Load and its answer
-        if (opt.state_load >= 0 && !st_load_done && frame_no >= opt.state_load) {
+        if (opt.state_load >= 0 && !st_load_done && frame_no >= opt.state_load && (opt.hold_read_us < 0 || hr_on)) {
             st_load_done = true;
             std::vector<uint8_t> f;
             if (!slurp(opt.state_load_file, f)) { printf("APF: no file at %s\n", opt.state_load_file.c_str()); exit(2); }
@@ -524,7 +549,8 @@ startup:
                 unsigned long long a, b; if (fscanf(m, "letgo_c40 %llu turn_c40 %llu", &a, &b) == 2) { st_align = a; st_turn_a = b; } fclose(m);
             }
             int pace = opt.bridge_clocks; opt.bridge_clocks = opt.state_clocks;
-            printf("APF: loading %zu bytes at frame %d, %.1f us\n", f.size(), frame_no, sim_us()); fflush(stdout);
+            printf("APF: loading %zu bytes at frame %d, %.1f us; pocket_disk in state %d\n", f.size(), frame_no, sim_us(), disk_st()); fflush(stdout);
+            if (hr_on) hr_watch = 1;
             st_mode = 2; st_letgo = false;
             if (st_align != ~0ull) t->t_ss_hold = 3;    // the settle held too: memcont keeps the SDRAM idle through it
             for (size_t i = 0; i + 4 <= f.size(); i += 4) {
@@ -537,12 +563,20 @@ startup:
             HOST_CMD(0x00A4, 1, 0, 0);
             for (;;) { HOST_CMD(0x00A4, 0, 0, 0); if (host_result >= 2) break; co_await us(100); }
             printf("APF: Savestate Load %s at %.1f us\n", host_result == 2 ? "ok" : "refused", sim_us()); fflush(stdout);
+            opt.bridge_clocks = pace;
+            double hr_at = sim_us() + opt.hold_read_us;
+            if (hr_on) printf("APF: pocket_disk in state %d at the answer, dropping %d\n", disk_st(), (int)t->rootp->sim_port__DOT__u_core__DOT__u_disk__DOT__dropping);
             if (host_result == 2) {
                 if (st_align != ~0ull) st_find_e = true;    // state_tick chooses the turn
+                while (!st_letgo && !(hr_on && sim_us() >= hr_at)) co_await clocks(16);
+                if (hr_on && !st_letgo) HR_ANSWER("before the let-go");
                 while (!st_letgo) co_await clocks(16);
                 if (c74 < st_letgo_c74 + opt.state_k74) co_await clocks((long)(st_letgo_c74 + opt.state_k74 - c74));
-            } else { t->t_ss_hold = 0; st_mode = 0; }
-            opt.bridge_clocks = pace;
+                if (hr_on) { if (sim_us() < hr_at) co_await us(hr_at - sim_us()); HR_ANSWER("after the let-go"); }
+            } else {
+                t->t_ss_hold = 0; st_mode = 0;
+                if (hr_on) HR_ANSWER("after the refusal");
+            }
         }
 
         uint32_t st;
@@ -573,6 +607,13 @@ startup:
                 int err = 0;
                 if (!file || file->empty() || off + len > file->size()) { err = 2; cmds_failed++; printf("APF: bad command %04x id %u off %u len %u\n", cmd, id, off, len); }
                 double took = (id == 1 && opt.rom_us >= 0) ? opt.rom_us : opt.seek_us + opt.kb_us * (len / 1024.0);
+                if (cmd == 0x0180 && id >= 10 && opt.hold_read_us >= 0 && opt.state_load >= 0 && !st_load_done && frame_no >= opt.state_load) {
+                    // --hold-read-at-load: taken and left for the load to go in over
+                    hr_on = true; hr_cmd = cmd; hr_id = id; hr_off = off; hr_addr = addr; hr_len = len; hr_err = err; hr_t0 = t0; hr_took = took;
+                    printf("APF: a read (id %u off %u len %u) taken and held at frame %d, %.1f us; pocket_disk in state %d\n", id, off, len, frame_no, t0, disk_st());
+                    co_await clocks(poll = 200);
+                    continue;
+                }
                 if (cmd == 0x0180) {
                     co_await us(took);
                     if (!err) for (uint32_t i = 0; i < len; i += 4) {
@@ -814,7 +855,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)");
     exit(2);
 }
 
@@ -972,6 +1013,20 @@ static void state_tick() {
             r->sim_port__DOT__u_core__DOT__u_file__DOT__st, t->t_ss_prst);
         pp_q = pp;
     }
+    if (hr_watch) {   // --hold-read-at-load: pocket_disk's states from the load to the first sector poured after the let-go
+        static int dq = -1, drop_q;
+        auto *r = t->rootp;
+        int ds = disk_st(), dr = r->sim_port__DOT__u_core__DOT__ld_drop;
+        if (dr && !drop_q) printf("state: drop at %.1f us: pocket_disk in state %d\n", sim_us(), ds);
+        drop_q = dr;
+        if (ds != dq) {
+            printf("state: pocket_disk %d -> %d at %.1f us%s, dropping %d, the emulator asks rd %d wr %d, hold %d\n", dq, ds, sim_us(), st_letgo ? " (after the let-go)" : "",
+                   (int)r->sim_port__DOT__u_core__DOT__u_disk__DOT__dropping, (int)r->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__xdf_mist_rd,
+                   (int)r->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__xdf_mist_wr, (int)r->sim_port__DOT__u_core__DOT__ss_frz_eng);
+            if (st_letgo && ds == 11) hr_watch = 0;   // S_RD_COPY: a sector poured after the let-go
+            dq = ds;
+        }
+    }
     int st = t->t_ss_status;
     // A loaded run lets go on the E clock turn that stands where the saving run's did to clk_74a (every 3,367 clocks
     // of 40 MHz the two clocks' phase repeats; the turns come every 40, so one turn in 134,680 is the one): its E
@@ -1082,6 +1137,7 @@ int main(int argc, char **argv) {
         else if (a == "--state-load") { opt.state_load = atoi(next()); opt.state_load_file = next(); }
         else if (a == "--state-pace") opt.state_clocks = atoi(next());
         else if (a == "--state-hold") opt.state_hold_p = atoi(next());
+        else if (a == "--hold-read-at-load") opt.hold_read_us = atof(next());
         else if (a == "--fork-also") { std::string v = next(); size_t q = 0; while (q < v.size()) { opt.fork_also.push_back(strtol(v.c_str() + q, nullptr, 16)); q = v.find(',', q); if (q == std::string::npos) break; q++; } }
 #if VM_TRACE
         else if (a == "--vcd") { vcd_path = next(); vcd_from = atof(next()); vcd_to = atof(next()); Verilated::traceEverOn(true); }
