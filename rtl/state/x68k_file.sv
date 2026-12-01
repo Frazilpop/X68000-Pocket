@@ -4,7 +4,8 @@
 // x68k_state takes the machine at its clean point and gives it back; this makes the file of it and
 // puts a file back. The file (big-endian 16-bit words; W is a word's address, its byte offset / 2):
 //
-//   W 0000-001F  the header: "X68S", version 1, 0, the file's size, main RAM's size, the seven disk
+//   W 0000-001F  the header: "X68S", version 2, 0, the file's size, main RAM's size, the FM chip's
+//                timing generator (phi1's phase and its cycle counter, 7 bits), the seven disk
 //                slots' sizes from the data table (a long each), the sum of File 1's first 1 KB (0
 //                for now), the core's version, 0
 //   W 0040-00FF  x68k_state's words 0-191: the 68000, the chain
@@ -105,6 +106,7 @@ module x68k_file (
     input  wire [15:0]  b_q,
     input  wire         b_iowait,
     input  wire         opm_busy,
+    input  wire [6:0]   opm_phase,          // the FM chip's timing generator as it runs
     input  wire [23:0]  t_a,                // the bus's writes
     input  wire [15:0]  t_d,
     input  wire [1:0]   t_wr,
@@ -226,12 +228,12 @@ module x68k_file (
     function automatic [15:0] dsz(input [146:0] d, input [2:0] k, input hi);
         dsz = hi ? {11'd0, d[21*k + 16 +: 5]} : d[21*k +: 16];
     endfunction
-    // the header's words; size and mb are 0 where a load checks a word against itself
-    function automatic [15:0] hdr_w(input [4:0] w, input [23:0] size, input [3:0] mb, input [146:0] d);
+    // the header's words; size, mb and ph are 0 where a load checks a word against itself
+    function automatic [15:0] hdr_w(input [4:0] w, input [23:0] size, input [3:0] mb, input [6:0] ph, input [146:0] d);
         case (w)
-        5'd0:  hdr_w = 16'h5836;  5'd1: hdr_w = 16'h3853;  5'd2: hdr_w = 16'h0001;  5'd3: hdr_w = 16'h0000;
+        5'd0:  hdr_w = 16'h5836;  5'd1: hdr_w = 16'h3853;  5'd2: hdr_w = 16'h0002;  5'd3: hdr_w = 16'h0000;
         5'd4:  hdr_w = {8'd0, size[23:16]};  5'd5: hdr_w = size[15:0];
-        5'd6:  hdr_w = {8'd0, mb, 4'd0};      5'd7: hdr_w = 16'h0000;
+        5'd6:  hdr_w = {8'd0, mb, 4'd0};      5'd7: hdr_w = {9'd0, ph};
         5'd8:  hdr_w = dsz(d, 3'd0, 1'b1);  5'd9:  hdr_w = dsz(d, 3'd0, 1'b0);
         5'd10: hdr_w = dsz(d, 3'd1, 1'b1);  5'd11: hdr_w = dsz(d, 3'd1, 1'b0);
         5'd12: hdr_w = dsz(d, 3'd2, 1'b1);  5'd13: hdr_w = dsz(d, 3'd2, 1'b0);
@@ -374,6 +376,8 @@ module x68k_file (
     reg  [2:0]  a_ce;
     reg  [23:0] h_size;                  // the save's header
     reg  [3:0]  h_mb;
+    reg  [6:0]  h_ph, l_ph;            // the FM chip's phase: a save's, frozen; a load's, from its header
+    reg  [6:0]  ph_q;
 
     // ================================================================ the block finder
     // The first block marked from fd_n on; fd_ok 0 for none in the space.
@@ -424,6 +428,7 @@ module x68k_file (
         bmw_e <= 1'b0; fw_e <= 1'b0;
         shw_be <= 2'b00; shw_vbe <= 2'b00;
         tmr <= tmr + 28'd1;
+        ph_q <= opm_phase;
         f_inc = fw_e; f_dec = 1'b0;
 
         // ---------------------------------------------------------------- the tap
@@ -471,7 +476,7 @@ module x68k_file (
             if (a_c != 5'd31) a_c <= a_c + 5'd1;
             case (a_k)
             AK_ZERO: begin a_q <= 16'd0; a_dn <= 1'b1; a_bsy <= 1'b0; end
-            AK_HDR:  begin a_q <= hdr_w(a_ad[4:0], h_size, h_mb, dsize); a_dn <= 1'b1; a_bsy <= 1'b0; end
+            AK_HDR:  begin a_q <= hdr_w(a_ad[4:0], h_size, h_mb, h_ph, dsize); a_dn <= 1'b1; a_bsy <= 1'b0; end
             AK_ENG: begin
                 // x68k_state's words: a read answers four clocks on
                 if (a_c == 5'd0) begin e_addr <= a_ad[9:0]; e_di <= a_wd; e_rd <= !a_we; e_wr <= a_we; end
@@ -597,15 +602,15 @@ module x68k_file (
             else if (lp_v) begin
                 // a load's header, a word at a time: W l_w is lw
                 if (l_w < 23'd4 || (l_w >= 23'd8 && l_w < 23'd22))
-                    l_hok <= l_hok && lw == hdr_w(l_w[4:0], 24'd0, 4'd0, dsize);
+                    l_hok <= l_hok && lw == hdr_w(l_w[4:0], 24'd0, 4'd0, 7'd0, dsize);
                 if (l_w == 23'd4) begin l_end[22:15] <= lw[7:0]; l_hok <= l_hok && lw[15:8] == 8'd0; end
                 if (l_w == 23'd5) begin l_end[14:0] <= lw[15:1]; l_hok <= l_hok && lw[9:0] == 10'd0; end
                 if (l_w == 23'd6) begin h_mb <= lw[7:4]; l_hok <= l_hok && lw[15:8] == 8'd0 && lw[3:0] == 4'd0 && lw[7:4] <= 4'd12; end
-                if (l_w == 23'd7) l_hok <= l_hok && lw == 16'd0;
+                if (l_w == 23'd7) begin l_ph <= lw[6:0]; l_hok <= l_hok && lw[15:7] == 9'd0; end
                 l_w <= l_w + 23'd1;
                 if (lp_h) lp_v <= 1'b0; else lp_h <= 1'b1;
                 if (l_w == 23'd21) begin
-                    if (l_hok && lw == hdr_w(5'd21, 24'd0, 4'd0, dsize) && !l_bad && l_end >= 23'h4400 && h_mb != 4'd0) begin
+                    if (l_hok && lw == hdr_w(5'd21, 24'd0, 4'd0, 7'd0, dsize) && !l_bad && l_end >= 23'h4400 && h_mb != 4'd0) begin
                         // it fits: the machine taken
                         matched <= 1'b1; ram_mb <= h_mb;
                         e_load <= 1'b1; ld_drop <= 1'b1; ld_mclr_stop <= 1'b1;
@@ -627,7 +632,8 @@ module x68k_file (
         // ============================================================ a save
         S_SV_FRZ:
             if (e_status == 2'd2) begin
-                // frozen: main RAM's size, from SRAM's long at ED0008
+                // frozen: main RAM's size, from SRAM's long at ED0008; the FM chip's phase
+                h_ph <= opm_phase;
                 a_k <= AK_BUS; a_ad <= 24'hED0008; a_we <= 1'b0; a_reg <= 1'b0; a_go <= 1'b1;
                 sub <= 3'd0; st <= S_SV_RAM;
             end
@@ -941,12 +947,13 @@ module x68k_file (
                 else sub <= 3'd4;
             end
             else if (sub == 3'd4) begin
-                // the FM chip: its address, then its data once it's free; the SCC: its pointer, then
-                // the register; anything else at once
+                // the FM chip: its address, then its data; the SCC: its pointer, then the register;
+                // anything else at once
                 a_k <= AK_BUS; a_we <= 1'b1; a_reg <= 1'b1; a_ln <= 2'b01;
                 if (rp_fm) begin
-                    if (!rp_step) begin a_ad <= 24'hE90001; a_wd <= {2{rp_reg}}; a_go <= 1'b1; sub <= 3'd5; end
-                    else if (!opm_busy) begin a_ad <= 24'hE90003; a_wd <= {2{rp_val[7:0]}}; a_go <= 1'b1; sub <= 3'd5; end
+                    a_ad <= !rp_step ? 24'hE90001 : 24'hE90003;
+                    a_wd <= !rp_step ? {2{rp_reg}} : {2{rp_val[7:0]}};
+                    a_go <= 1'b1; sub <= 3'd5;
                 end
                 else if (rp_scc) begin
                     a_ad <= 24'hE98001;
@@ -961,9 +968,16 @@ module x68k_file (
             end
             else if (sub == 3'd5) begin
                 if (a_dn) begin
-                    rp_step <= 1'b1;
-                    sub <= ((rp_fm && rp_s != 9'h0E9) || rp_scc) && !rp_step ? 3'd4 : 3'd6;
+                    rp_step <= 1'b1; tmr <= 28'd0;
+                    sub <= rp_fm ? 3'd7 : (rp_scc && !rp_step) ? 3'd4 : 3'd6;
                 end
+            end
+            else if (sub == 3'd7) begin
+                // the FM chip takes a write through its synchroniser (two of its 2 MHz cycles), and a data
+                // write for 20-FF waits for its register's turn of the 32 (its busy flag, up to 16 us): an
+                // address written sooner overtakes it and the data is lost. So 6 us, then its busy flag down
+                if (tmr >= 28'd240 && !opm_busy)
+                    sub <= (a_ad[1] == 1'b0 && rp_s != 9'h0E9) ? 3'd4 : 3'd6;
             end
             else if (sub == 3'd6) begin
                 // the next slot
@@ -973,9 +987,13 @@ module x68k_file (
         end
 
         S_LD_SET:
-            // the scan-out settled in the CRTC's mode a while (a quarter second at most): then frozen again
+            // the scan-out settled in the CRTC's mode a while (a quarter second at most): then frozen again,
+            // on the clock the FM chip's timing generator comes to the saved one (it steps every 10 clocks,
+            // round its 64 in 16 us), so x68k_state's go puts back the counter it already has: its register
+            // rotors turn with the counter and were written by it in the replay, and a counter put back
+            // elsewhere would move every register to another channel and operator
             if (!scan_ok && tmr < 28'd10000000) tmr <= 28'd0;
-            else if (tmr >= 28'd4096) begin
+            else if (tmr >= 28'd4096 && opm_phase == l_ph && ph_q != l_ph) begin
                 ld_run <= 1'b0; tmr <= 28'd0;
                 st <= S_LD_GO;
             end

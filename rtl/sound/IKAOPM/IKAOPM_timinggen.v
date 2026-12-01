@@ -50,7 +50,10 @@ module IKAOPM_timinggen #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET 
     input   wire            i_SS_SH,
     input   wire            i_SS_SI,
     output  wire            o_SS_SO,
-    input   wire            i_SS_RST
+    input   wire            i_SS_RST,
+    //phi1's phase and the cycle counter as they run: the register rotors turn with the counter, so a
+    //load lets go only when the counter running is the one it puts back
+    output  wire    [6:0]   o_SS_PHASE
 );
 
 ///////////////////////////////////////////////////////////
@@ -234,6 +237,7 @@ endgenerate
 //
 
 reg     [4:0]   timinggen_cntr = 5'h0;
+assign  o_SS_PHASE = {phi1p, phi1n, timinggen_cntr};
 always @(posedge i_EMUCLK) if(i_SS_RST) begin
     timinggen_cntr <= 5'h0;
 end

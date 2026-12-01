@@ -221,6 +221,7 @@ port(
 	ss_vidbusy  :out std_logic;		-- a raster copy or a graphics fast clear under way, or vidcont away from its rest
 	ss_kbidle   :out std_logic;		-- the keyboard controller at rest, nothing to or from the keyboard
 	ss_opmbusy  :out std_logic;		-- the FM chip busy with a register write
+	ss_opmphase :out std_logic_vector(6 downto 0);	-- its timing generator's phase as it runs
 	ss_own      :in std_logic := '0';
 	ss_dtack_n  :in std_logic := '1';
 	ss_vpa_n    :in std_logic := '1';
@@ -2701,7 +2702,8 @@ port(
 	i_SS_SI          :in  std_logic;
 	o_SS_SO          :out std_logic;
 	i_SS_RST         :in  std_logic;
-	o_SS_BUSY        :out std_logic
+	o_SS_BUSY        :out std_logic;
+	o_SS_PHASE       :out std_logic_vector(6 downto 0)
 );
 end component;
 
@@ -4876,7 +4878,8 @@ begin
 		i_SS_SI        => ss_so_cont,
 		o_SS_SO        => ss_so_opm,
 		i_SS_RST       => ss_prst(14),
-		o_SS_BUSY      => ss_opmbusy
+		o_SS_BUSY      => ss_opmbusy,
+		o_SS_PHASE     => ss_opmphase
 	);
 
 	opm_odat     <= ikaopm_odat;

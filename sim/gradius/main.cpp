@@ -1077,6 +1077,7 @@ static void state_tick() {
             if (trace_f) { reopen(trace_f, opt.out + "/trace_after.txt", "w"); trace_n = 0; opt.trace_from = 0; }
             reopen(pcm_f, opt.out + "/pcm_after.txt", "w");
             reopen(snd_log_f, opt.out + "/sound_writes_after.txt", "w");
+            if (fm_f) { reopen(fm_f, opt.out + "/fm_after.s16", "wb"); fm_div = 0; }
             if (!times_f) times_f = fopen((opt.out + "/times_after.txt").c_str(), "w");
             if (!frames_after_f) frames_after_f = fopen((opt.out + "/frames_after.txt").c_str(), "w");
             letgo_c40 = c40; letgo_fs = now_fs; letgo_frame = frame_no; times_n = 0;

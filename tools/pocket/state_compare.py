@@ -8,7 +8,8 @@ SAVED is the --out of a harness run with --state-save, LOADED of one with --stat
 write their records from their own let-go (the bus trace, each access's clock, the frames numbered from
 there, the ADPCM bytes, the sound chips' writes, their times from the let-go); for each this prints how
 many each holds, how many are the same from the start, and the first that differ. The FM chip's writes
-are compared as they come; its sound isn't (a note held across a save starts again from its attack).
+are compared as they come, and its sound (fm_after.s16) shown by windows and from where it is the same (a note
+held across a save starts again from its attack).
 """
 import itertools
 import os
@@ -110,8 +111,44 @@ def main():
     sa = (x for x in (lines(os.path.join(a, 'frames_after.txt'), later) or []) if x is not None)
     sb = (x for x in (lines(os.path.join(b, 'frames_after.txt'), later) or []) if x is not None)
     ok &= compare('scaler slots', sa, sb)
+    fm_sound(os.path.join(a, 'fm_after.s16'), os.path.join(b, 'fm_after.s16'))
     print('the same throughout' if ok else 'they part')
     return 0 if ok else 1
+
+
+def fm_sound(pa, pb):
+    """The FM chip's output from each let-go (stereo 16-bit, a sample every 640 clocks of 40 MHz). A note held
+    across the save starts again from its attack in the loaded run, so the two needn't be the same at first;
+    shown in windows of 100 ms (each run's level and their difference's), and the sample from which they are
+    the same to the end of the shorter, at the offset of up to two samples that makes it soonest."""
+    if not (os.path.exists(pa) and os.path.exists(pb)):
+        print(f'{"FM sound":16} missing')
+        return
+    def read(p):
+        with open(p, 'rb') as f:
+            d = f.read()
+        return [int.from_bytes(d[i:i + 2], 'little', signed=True) for i in range(0, len(d) - len(d) % 4, 2)]
+    xa, xb = read(pa), read(pb)
+    best = None
+    for off in (0, 1, -1, 2, -2):
+        ya, yb = xa[2 * max(off, 0):], xb[2 * max(-off, 0):]
+        n = min(len(ya), len(yb))
+        k = n
+        while k > 0 and ya[k - 1] == yb[k - 1]:
+            k -= 1
+        if best is None or k < best[1]:
+            best = (off, k, n, ya, yb)
+    off, k, n, ya, yb = best
+    rate = 40.0125e6 / 640
+    print(f'{"FM sound":16} {n // 2:,} samples each; ' +
+          (f'the same from {k // 2 / rate * 1000:.1f} ms to the end' if k < n else 'apart to the end') +
+          (f' (the loaded run {abs(off)} sample{"s" if abs(off) > 1 else ""} {"earlier" if off > 0 else "later"})' if off else ''))
+    w = int(rate * 0.1) * 2
+    rms = lambda v: (sum(s * s for s in v) / max(len(v), 1)) ** 0.5
+    for i in range(0, min(n, w * 10), w):
+        sa, sb = ya[i:i + w], yb[i:i + w]
+        d = [p - q for p, q in zip(sa, sb)]
+        print(f'    {i // 2 / rate * 1000:6.0f} ms  saving {rms(sa):7.0f}  loaded {rms(sb):7.0f}  difference {rms(d):7.0f}')
 
 
 if __name__ == '__main__':

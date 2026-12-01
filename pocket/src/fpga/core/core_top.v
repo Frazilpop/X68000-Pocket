@@ -1135,6 +1135,7 @@ wire [1:0]  fd_active;
 // ================================================================== save states
 // rtl/state/x68k_state.sv: the 68000 taken and given back through its own bus, the machine frozen
 wire        ss_cpu_as, ss_cpu_rw, ss_cpu_uds, ss_cpu_lds, ss_cpu_en2, ss_cpu_pwrup, ss_dma_bus, ss_vbl, ss_vidbusy, ss_kbidle, ss_opmbusy;
+wire [6:0]  ss_opmphase;                 // the FM chip's timing generator as it runs
 wire [2:0]  ss_cpu_fc;
 wire [23:1] ss_cpu_addr;
 wire [15:0] ss_cpu_dout, ss_din, ss_w_do;
@@ -1235,7 +1236,7 @@ x68k_file u_file (
     .m_wr       (st_mwr),      .m_q      (st_mq),      .m_ack    (st_mack),    .m_free   (st_mfree),
     .b_bus      (st_bus),      .b_ce     (st_bce),     .b_a      (st_ba),      .b_wd     (st_bwd),
     .b_rd       (st_brd),      .b_wr     (st_bwr),     .b_q      (st_bq),      .b_iowait (st_iowait),
-    .opm_busy   (ss_opmbusy),
+    .opm_busy   (ss_opmbusy),  .opm_phase (ss_opmphase),
     .t_a        (st_ta),       .t_d      (st_td),      .t_wr     (st_twr),     .t_rd     (st_trd),
     .m_ready    (st_mready),   .scan_ok  (st_scan_ok),
     .ld_run     (ld_run),      .ld_mrst  (ld_mrst),    .ld_hold  (ld_hold),    .ld_crst  (ld_crst),
@@ -1409,7 +1410,7 @@ X68K_top u_x68k (
     .ss_cpu_as   (ss_cpu_as),   .ss_cpu_rw   (ss_cpu_rw),   .ss_cpu_uds  (ss_cpu_uds),  .ss_cpu_lds (ss_cpu_lds),
     .ss_cpu_fc   (ss_cpu_fc),   .ss_cpu_addr (ss_cpu_addr), .ss_cpu_dout (ss_cpu_dout),
     .ss_cpu_en2  (ss_cpu_en2),  .ss_cpu_pwrup(ss_cpu_pwrup),.ss_dma_bus  (ss_dma_bus),
-    .ss_vbl      (ss_vbl),      .ss_vidbusy  (ss_vidbusy),  .ss_kbidle   (ss_kbidle),   .ss_opmbusy (ss_opmbusy),
+    .ss_vbl      (ss_vbl),      .ss_vidbusy  (ss_vidbusy),  .ss_kbidle   (ss_kbidle),   .ss_opmbusy (ss_opmbusy), .ss_opmphase (ss_opmphase),
     .ss_own      (ss_own),      .ss_dtack_n  (ss_dtack_n),  .ss_vpa_n    (ss_vpa_n),    .ss_din     (ss_din),
     .ss_ipl7     (ss_ipl7),     .ss_cpu_rst  (ss_cpu_rst),
     .ss_freeze   (ss_freeze),   .ss_settle   (ss_settle),   .ss_settled  (ss_settled),

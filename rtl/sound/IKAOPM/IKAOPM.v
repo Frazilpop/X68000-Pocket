@@ -58,6 +58,7 @@ module IKAOPM #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET = 0,
     , output  wire            o_SS_SO
     , input   wire            i_SS_RST
     , output  wire            o_SS_BUSY
+    , output  wire    [6:0]   o_SS_PHASE    //the timing generator's phase as it runs (IKAOPM_timinggen)
 );
 wire            ss_tg_so;
 
@@ -214,7 +215,8 @@ IKAOPM_timinggen #(
     .i_SS_SH                    (i_SS_SH                    ),
     .i_SS_SI                    (i_SS_SI                    ),
     .o_SS_SO                    (ss_tg_so                   ),
-    .i_SS_RST                   (i_SS_RST                   )
+    .i_SS_RST                   (i_SS_RST                   ),
+    .o_SS_PHASE                 (o_SS_PHASE                 )
 );
 
 
