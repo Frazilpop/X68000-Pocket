@@ -387,6 +387,18 @@ static inline void strobes_low() { t->bridge_wr = 0; t->bridge_rd = 0; }
 
 static int host_result;
 static bool shutting_down, shut_done;
+#ifdef SIM_PORT
+// the overlay's save-state figures as the card shows them: counter 1's read gap, end and state, counter 2's write gap
+// and FIFO peak, counter 7's watchdog asks
+static void print_ss_overlay(const char *when) {
+    auto *r = t->rootp;
+    printf("overlay %s: read gap %04x, end %x, file state %x; write gap %04x, FIFO peak %03x; watchdog asks %02x\n", when,
+           (unsigned)r->sim_port__DOT__u_core__DOT__st_rd_gap, (unsigned)r->sim_port__DOT__u_core__DOT__st_dbg_end,
+           (unsigned)(r->sim_port__DOT__u_core__DOT__st_dbg_state & 15), (unsigned)r->sim_port__DOT__u_core__DOT__st_wr_gap,
+           (unsigned)r->sim_port__DOT__u_core__DOT__st_dbg_fmax, (unsigned)r->sim_port__DOT__u_core__DOT__target_wd_count);
+    fflush(stdout);
+}
+#endif
 
 // save states through the bridge (--state-save, --state-load), as the Pocket makes and loads a Memory
 static bool st_save_done, st_save2_done, st_load_done, st_load2_done, st_wake_done;
@@ -496,6 +508,7 @@ startup:
                (int)t->rootp->sim_port__DOT__u_core__DOT__st_dbg_end); fflush(stdout);
         opt.bridge_clocks = pace;
         if (host_result != 2) st_mode = 0;
+        print_ss_overlay("at the wake's answer");
     }
 
     // running: answer the core's commands, and do what the run asks of the menu
@@ -1121,6 +1134,7 @@ static void state_tick() {
         st_letgo = true; st_letgo_c40 = c40; st_letgo_c74 = c74;
         printf("state: let go at %.1f us, frame %d, clock %llu\n", sim_us(), frame_no, (unsigned long long)c40);
         if (st_mode == 2) main_ram_vs_file();
+        print_ss_overlay("at the let-go");
         if (st_mode == 2 && st_align != ~0ull)
             printf("state: the turn %s the saving run's against clk_74a, the let-go %llu clocks after it (the saving run's %llu)\n",
                    st_turn % 3367 == st_turn_a % 3367 ? "stands as" : "does NOT stand as", (unsigned long long)(c40 - st_turn),
@@ -1443,6 +1457,9 @@ int main(int argc, char **argv) {
         char p[64]; snprintf(p, sizeof p, "/disk_%d.dim", i + 1);
         FILE *f = fopen((opt.out + p).c_str(), "wb"); if (f) { fwrite(disks[i].data(), 1, disks[i].size(), f); fclose(f); }
     }
+#ifdef SIM_PORT
+    print_ss_overlay("at the end");
+#endif
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
     FILE *j = fopen((opt.out + "/run.json").c_str(), "w");
     char sum[1024];
