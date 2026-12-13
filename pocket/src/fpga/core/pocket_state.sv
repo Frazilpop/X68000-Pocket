@@ -4,7 +4,7 @@
 //
 // Saving: Savestate Start asks the file for the machine at its clean point and a pass over its
 // memories; ok once frozen and sized (savestate_size is this save's), an error if no clean point
-// comes. The Pocket then reads the file from the 0x5 window. The bridge gives back what the read
+// comes, or at once while the file has a load under way (a save would wait on it). The Pocket then reads the file from the 0x5 window. The bridge gives back what the read
 // before it fetched (apf/io_bridge_peripheral.v), so each read is answered with its pair before the
 // next comes: from the stream's head when it is the pair asked, again from the pair answered last
 // when the Pocket reads an address twice, and otherwise by starting the stream again from there.
@@ -49,6 +49,7 @@ module pocket_state (
 
     // the file (clk)
     output reg         f_save = 0,
+    input  wire        f_idle,              // the file has nothing under way: a save is taken at once
     input  wire        f_ready,
     input  wire        f_serr,
     input  wire [23:0] f_size,
@@ -181,7 +182,7 @@ always @(posedge clk) begin
     if (start_s & ~start_d) begin
         ack_dly_s <= 3'd4;
         start_ok <= 0; start_err <= 0; load_ok <= 0; load_err <= 0;
-        if (st == B_IDLE && ready && !load_busy) begin
+        if (st == B_IDLE && ready && !load_busy && f_idle) begin
             start_busy <= 1; dbg_late <= 0;
             f_save <= 1;
             tmr <= 0;

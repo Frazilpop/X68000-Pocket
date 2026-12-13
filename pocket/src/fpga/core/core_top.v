@@ -247,6 +247,7 @@ input   wire    [15:0]  cont4_trig
     , output wire    [1:0]  t_ss_status
     , input  wire   [23:0]  t_ss_prst         // parts reset alone, in a fork's loaded run
     , input  wire    [1:0]  t_ss_hold         // the let-go held, in a fork's saving run or a loaded run (x68k_state p_hold)
+    , input  wire    [1:0]  t_ss_frc          // a load's replay made to wait on the FM chip: its busy flag held up (0), its phase held (1)
 `endif
 
 );
@@ -1211,12 +1212,21 @@ wire [1:0]  st_mwr, st_bwr, st_twr;
 wire        st_trd;
 wire [23:0] st_ba, st_ta;
 wire        ld_mrst, ld_hold, ld_crst, ld_mclr_stop, ld_drop;
-wire        f_save, f_ready, f_serr, f_hvalid, f_pop, f_seek, f_go, f_wr, f_load, f_lok, f_lerr, f_abort, f_match;
+wire        f_save, f_ready, f_serr, f_hvalid, f_pop, f_seek, f_go, f_wr, f_load, f_lok, f_lerr, f_abort, f_match, f_idle;
 wire [23:0] f_size;
 wire [31:0] f_hd, f_wd;
 wire [21:0] f_ha, f_seek_a, f_wa;
 wire [15:0] st_dbg_pass, st_dbg_marked, st_rd_gap, st_wr_gap;
 wire [7:0]  st_dbg_state;
+wire [9:0]  st_dbg_fmax;
+wire [3:0]  st_dbg_end;
+`ifdef SIM_PORT
+wire        st_opm_busy  = ss_opmbusy | t_ss_frc[0];
+wire [6:0]  st_opm_phase = t_ss_frc[1] ? 7'd0 : ss_opmphase;
+`else
+wire        st_opm_busy  = ss_opmbusy;
+wire [6:0]  st_opm_phase = ss_opmphase;
+`endif
 
 x68k_file u_file (
     .clk        (clk40),
@@ -1226,7 +1236,7 @@ x68k_file u_file (
     .f_seek     (f_seek),      .f_seek_a (f_seek_a),   .f_go     (f_go),
     .f_wr       (f_wr),        .f_wa     (f_wa),       .f_wd     (f_wd),
     .f_match    (f_match),     .f_refused(),           .f_load   (f_load),     .f_lok    (f_lok),
-    .f_lerr     (f_lerr),      .f_abort  (f_abort),    .f_busy   (ss_busy),
+    .f_lerr     (f_lerr),      .f_abort  (f_abort),    .f_busy   (ss_busy),    .f_idle   (f_idle),
     .dsize      ({dsize_74[6], dsize_74[5], dsize_74[4], dsize_74[3], dsize_74[2], dsize_74[1], dsize_74[0]}),
     .e_save     (e_save),      .e_load   (e_load),     .e_go     (e_go),       .e_status (ss_status),
     .e_addr     (e_addr),      .e_rd     (e_rd),       .e_wr     (e_wr),       .e_di     (e_di),
@@ -1236,12 +1246,13 @@ x68k_file u_file (
     .m_wr       (st_mwr),      .m_q      (st_mq),      .m_ack    (st_mack),    .m_free   (st_mfree),
     .b_bus      (st_bus),      .b_ce     (st_bce),     .b_a      (st_ba),      .b_wd     (st_bwd),
     .b_rd       (st_brd),      .b_wr     (st_bwr),     .b_q      (st_bq),      .b_iowait (st_iowait),
-    .opm_busy   (ss_opmbusy),  .opm_phase (ss_opmphase),
+    .opm_busy   (st_opm_busy), .opm_phase (st_opm_phase),
     .t_a        (st_ta),       .t_d      (st_td),      .t_wr     (st_twr),     .t_rd     (st_trd),
     .m_ready    (st_mready),   .scan_ok  (st_scan_ok),
     .ld_run     (ld_run),      .ld_mrst  (ld_mrst),    .ld_hold  (ld_hold),    .ld_crst  (ld_crst),
     .ld_mclr_stop (ld_mclr_stop), .ld_drop (ld_drop),
-    .dbg_pass   (st_dbg_pass), .dbg_marked (st_dbg_marked), .dbg_state (st_dbg_state), .dbg_fmax ()
+    .dbg_pass   (st_dbg_pass), .dbg_marked (st_dbg_marked), .dbg_state (st_dbg_state), .dbg_fmax (st_dbg_fmax),
+    .dbg_end    (st_dbg_end)
 );
 
 pocket_state u_pstate (
@@ -1265,7 +1276,7 @@ pocket_state u_pstate (
     .savestate_load_ok    (savestate_load_ok),
     .savestate_load_err   (savestate_load_err),
     .ready                (ldr_done & ~machine_rst),
-    .f_save   (f_save),   .f_ready  (f_ready),  .f_serr   (f_serr),   .f_size   (f_size),
+    .f_save   (f_save),   .f_idle   (f_idle),   .f_ready  (f_ready),  .f_serr   (f_serr),   .f_size   (f_size),
     .f_hvalid (f_hvalid), .f_hd     (f_hd),     .f_ha     (f_ha),     .f_pop    (f_pop),
     .f_seek   (f_seek),   .f_seek_a (f_seek_a), .f_go     (f_go),
     .f_wr     (f_wr),     .f_wa     (f_wa),     .f_wd     (f_wd),     .f_load   (f_load),
@@ -1451,13 +1462,14 @@ X68K_top u_x68k (
 //   15 in the Pocket's menu
 //
 // Counters (hex):
-//   0 the last save state's pass over the memories, in units of 1.6 ms; CRAM latencies: chip 1
-//     write, sample edge and read; chip 0 the same, a digit each (a read of 8 or more is latency + 8,
-//     at the later edge)
+//   0 the last save state's pass over the memories, in units of 1.6 ms; the longest wait for a save
+//     state's clean point, in units of 25.6 us (from launch)
 //   1 the shortest gap between two of a save state's reads on the bridge, clocks of 40 MHz (FFFF
-//     none yet); the CPU's longest wait for graphics VRAM, clocks of 40 MHz
-//   2 the same between two of a load's writes; the longest sector, in units of 102 us (a floppy's
-//     own is thousands of us)
+//     none yet); how the last save state ended (rtl/state/x68k_file.sv, dbg_end: 1 loaded, 2 refused,
+//     3-5 the machine started again, 6-7 an FM wait given up, 8 saved, 9 no clean point), the file's
+//     state now (1 idle, 9 a load's data); the CPU's longest wait for graphics VRAM, clocks of 40 MHz
+//   2 the same between two of a load's writes; the load's FIFO at its fullest, pairs of 511 (three
+//     digits, from launch); 1 if the last save found the CPU stopped
 //   3 the boot disk (0-6 File 1-7: the file the set's order starts with), the files with HUMAN.SYS
 //     (two digits, File 1 the lowest bit), the pad kind (0 two-button, 1 Mega Drive 3, 2 Capcom 6,
 //     3 Magical 6: Auto shows 0 or 1), then the frame count, low 16 bits
@@ -1495,9 +1507,9 @@ wire [255:0] diag_cnt = {target_wd_count, 3'd0, size1,
                          fd_dirty, disk_busy, |mist_rd[1:0], |mist_ack, fd_swap_ok, fd_has_next, fd_ejected,
                          3'd0, disk_st,
                          pre_off, boot_b, 1'b0, human, touch1, touch0, pad_kind, frames,
-                         st_wr_gap, sector_peak,
-                         st_rd_gap, 8'd0, ps_cpu_wait,
-                         st_dbg_pass, 1'b0, ps1_lat[6:4], ps1_lat[3:0], 1'b0, ps0_lat[6:4], ps0_lat[3:0]};
+                         st_wr_gap, 2'd0, st_dbg_fmax, 3'd0, ss_dbg_stop,
+                         st_rd_gap, st_dbg_end, st_dbg_state[3:0], ps_cpu_wait,
+                         st_dbg_pass, ss_dbg_wait};
 
 // ================================================================== video
 assign video_rgb_clock    = clk40;

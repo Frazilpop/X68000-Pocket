@@ -43,6 +43,14 @@
 // left to settle into the CRTC's mode; then frozen again, and x68k_state's go puts the chain and the
 // ports' words back and lets the CPU go.
 //
+// HOW A LOAD ENDS. Every load gives the machine back. A header that doesn't fit leaves it as it
+// was. Once the machine is taken: the file whole at Savestate Load, the load goes on as above; the
+// file short or a pair out of order at Savestate Load, or no pair and no Savestate Load for 2 s
+// (a Pocket that gave up on the file), the machine starts again (f_abort: its reset, the IPL boots
+// afresh); a new file's first pair starts the load again from its header, and if that header
+// doesn't fit, the machine starts again. The replay's two waits on the FM chip give up after 1 ms
+// and go on, the machine whole but for that chip. dbg_end says which way the last one ended.
+//
 // This runs on clk40, the machine's clock.
 
 `default_nettype none
@@ -73,6 +81,7 @@ module x68k_file (
     output reg          f_lerr,             // the load refused
     output reg          f_abort,            // pulse: part of a state written: the machine starts again
     output wire         f_busy,             // a save or a load under way: the menu's pause lifted
+    output wire         f_idle,             // nothing under way: a save may be asked
 
     input  wire [146:0] dsize,              // the seven disk slots' sizes from the data table, 21 bits each
 
@@ -123,8 +132,19 @@ module x68k_file (
     output reg  [15:0]  dbg_pass,           // the last save's pass, in units of 2^16 clocks (1.6 ms)
     output reg  [15:0]  dbg_marked,         // its blocks marked
     output reg  [7:0]   dbg_state,
-    output reg  [9:0]   dbg_fmax            // the FIFO's most pairs in a load
+    output reg  [9:0]   dbg_fmax,           // the FIFO's most pairs in a load
+    output reg  [3:0]   dbg_end             // how the last load or save ended (below); kept through a reset
 );
+
+    // dbg_end: 0 none yet, 1 loaded and let go, 2 a header that didn't fit (the machine as it was),
+    // 3 short or out of order at Savestate Load, 4 no pair and no Savestate Load for 2 s, 5 a new
+    // file's header that didn't fit over a load under way (3-5: the machine started again), 6 the
+    // FM chip's busy flag given up on in the replay, 7 its phase given up on (6-7: let go all the
+    // same), 8 a save made, 9 a save refused (no clean point)
+    localparam [3:0] END_OK = 4'd1, END_REF = 4'd2, END_SHORT = 4'd3, END_QUIET = 4'd4, END_REREF = 4'd5,
+                     END_BUSY = 4'd6, END_PHASE = 4'd7, END_SAVED = 4'd8, END_SERR = 4'd9;
+    localparam [26:0] CLK_2S = 27'd80000000;
+    localparam [27:0] CLK_1MS = 28'd40000;
 
     // ================================================================ the write shadow's slots
     //   000-017 the CRTC's R00-R23 (E80000-E8002E)      018 E80480, the CRTC's operation port
@@ -416,11 +436,18 @@ module x68k_file (
     reg  [22:0] l_w, l_end;
     reg  [14:0] l_n, l_need;
     reg         l_res;
+    reg         l_rs = 1'b0;             // a new file's first pair came over a load under way: start again
+    reg  [26:0] l_qt = 27'd0;            // clocks since the last pair or Savestate Load
+    reg  [15:0] wt;                      // the phase's wait
+    reg  [3:0]  rp_end;                  // the replay's way out, if it gave up on a wait
 
     assign f_match = matched;
     assign f_busy  = saving | matched;
+    assign f_idle  = (st == S_IDLE || st == S_REF) && !saving && !matched;
 
     reg         f_inc, f_dec;
+    // a file's first pair: taken unless a save is under way or a load is past its data
+    wire        w0 = f_wr && f_wa == 22'd0 && !saving && (!matched || st == S_IDLE || st == S_LD_DATA);
 
     always @(posedge clk) begin
         e_save <= 1'b0; e_load <= 1'b0; e_go <= 1'b0; e_rd <= 1'b0; e_wr <= 1'b0;
@@ -429,6 +456,7 @@ module x68k_file (
         shw_be <= 2'b00; shw_vbe <= 2'b00;
         tmr <= tmr + 28'd1;
         ph_q <= opm_phase;
+        if (f_wr || f_load) l_qt <= 27'd0; else if (l_qt != CLK_2S) l_qt <= l_qt + 27'd1;
         f_inc = fw_e; f_dec = 1'b0;
 
         // ---------------------------------------------------------------- the tap
@@ -565,15 +593,19 @@ module x68k_file (
         end
 
         // ---------------------------------------------------------------- a file coming in
-        if (f_wr && !saving) begin
-            if (f_wa == 22'd0 && !matched) begin
-                // a file's start: its header checked from here
-                l_pa <= 22'd1; l_bad <= 1'b0; l_hok <= 1'b1; l_w <= 23'd0; l_last <= 1'b0;
+        if (f_wr && !saving && (!matched || st == S_IDLE || st == S_LD_DATA)) begin
+            if (w0) begin
+                // a file's start: its header checked from here. Over a load under way (matched) the FIFO
+                // starts again at once and the load goes back to the header once a word in hand is in
+                // its place (l_rs); the machine stays taken
+                l_pa <= 22'd1; l_bad <= 1'b0; l_hok <= 1'b1; l_last <= 1'b0; l_pend <= 1'b0;
                 f_refused <= 1'b0; f_lok <= 1'b0; f_lerr <= 1'b0;
                 lp_v <= 1'b0; lp_rd <= 1'b0;
                 fr_p <= 9'd0; fw_a <= 9'd0; wp <= 9'd1; fw_d <= f_wd; fw_e <= 1'b1;
                 f_inc = 1'b0; f_dec = 1'b0; f_cnt <= 10'd0;
-                st <= S_IDLE;
+                // (the shadow's clear after a reset finishes first; the pairs wait in the FIFO)
+                if (st == S_LD_DATA) l_rs <= 1'b1;
+                else begin l_w <= 23'd0; if (st != S_CLR) st <= S_IDLE; end
             end
             else begin
                 if (f_wa != l_pa || f_cnt >= 10'd511) l_bad <= 1'b1;
@@ -592,14 +624,15 @@ module x68k_file (
         end
 
         S_IDLE: begin
-            ld_run <= 1'b0; ld_mrst <= 1'b0; ld_hold <= 1'b0; ld_crst <= 1'b0; ld_mclr_stop <= 1'b0;
+            ld_run <= 1'b0; ld_mrst <= 1'b0; ld_hold <= 1'b0; ld_crst <= 1'b0;
+            if (!matched) ld_mclr_stop <= 1'b0;
             if (f_save && !matched) begin
                 saving <= 1'b1; f_ready <= 1'b0; f_serr <= 1'b0; f_lok <= 1'b0; f_lerr <= 1'b0; f_refused <= 1'b0;
                 lp_v <= 1'b0; lp_rd <= 1'b0;
                 e_save <= 1'b1; tmr <= 28'd0;
                 st <= S_SV_FRZ;
             end
-            else if (lp_v) begin
+            else if (lp_v && !w0) begin
                 // a load's header, a word at a time: W l_w is lw
                 if (l_w < 23'd4 || (l_w >= 23'd8 && l_w < 23'd22))
                     l_hok <= l_hok && lw == hdr_w(l_w[4:0], 24'd0, 4'd0, 7'd0, dsize);
@@ -617,16 +650,32 @@ module x68k_file (
                         l_res <= 1'b0; l_n <= 15'h7FFF; l_need <= 15'd0; l_pend <= 1'b0;
                         sub <= 3'd0; st <= S_LD_DATA;
                     end
-                    else begin f_refused <= 1'b1; st <= S_REF; end
+                    else if (matched) begin
+                        // a new file over a load under way, and it doesn't fit: part of the old one is in the
+                        // machine, which starts again
+                        f_refused <= 1'b1; f_lerr <= 1'b1; f_abort <= 1'b1; matched <= 1'b0; dbg_end <= END_REREF;
+                        st <= S_REF;
+                    end
+                    else begin f_refused <= 1'b1; dbg_end <= END_REF; st <= S_REF; end
                 end
             end
-            if (f_load && !matched) begin f_lerr <= 1'b1; f_lok <= 1'b0; end
+            if (matched && (f_load || l_qt == CLK_2S)) begin
+                // a new file over a load under way, its header not all in: the machine starts again
+                f_lerr <= 1'b1; f_lok <= 1'b0; f_abort <= 1'b1; matched <= 1'b0;
+                dbg_end <= f_load ? END_SHORT : END_QUIET; st <= S_IDLE;
+            end
         end
 
         S_REF: begin
-            // the rest of a file that didn't fit goes nowhere
+            // the rest of a file that didn't fit goes nowhere; a save may be asked meanwhile
             lp_v <= 1'b0;
             if (f_load) begin f_lerr <= 1'b1; f_refused <= 1'b0; st <= S_IDLE; end
+            else if (f_save) begin
+                saving <= 1'b1; f_ready <= 1'b0; f_serr <= 1'b0; f_lok <= 1'b0; f_lerr <= 1'b0; f_refused <= 1'b0;
+                lp_rd <= 1'b0;
+                e_save <= 1'b1; tmr <= 28'd0;
+                st <= S_SV_FRZ;
+            end
         end
 
         // ============================================================ a save
@@ -638,7 +687,7 @@ module x68k_file (
                 sub <= 3'd0; st <= S_SV_RAM;
             end
             else if (e_status == 2'd3 || (e_status == 2'd0 && tmr > 28'd8)) begin
-                f_serr <= 1'b1; saving <= 1'b0; st <= S_IDLE;
+                f_serr <= 1'b1; saving <= 1'b0; dbg_end <= END_SERR; st <= S_IDLE;
             end
 
         S_SV_RAM:
@@ -728,7 +777,7 @@ module x68k_file (
                 g_w <= 23'd0; g_n <= 15'h7FFF; g_need <= 15'd0; g_res <= 1'b0; g_half <= 1'b0; g_stop <= 1'b0;
                 f_ha <= 22'd0; fw_a <= 9'd0; wp <= 9'd0; fr_p <= 9'd0; f_cnt <= 10'd0; f_inc = 1'b0; f_dec = 1'b0;
                 hv <= 1'b0; h_rd <= 1'b0;
-                f_ready <= 1'b1; tmr <= 28'd0;
+                f_ready <= 1'b1; tmr <= 28'd0; dbg_end <= END_SAVED;
                 sub <= 3'd0; st <= S_SV_RDY;
             end
 
@@ -806,7 +855,16 @@ module x68k_file (
         // ============================================================ a load
         S_LD_DATA: begin
             if (f_load) l_pend <= 1'b1;
-            if (sub == 3'd0) begin
+            if (l_qt == CLK_2S) begin
+                // no pair and no Savestate Load for 2 s, or a Savestate Load 2 s unanswered: the Pocket
+                // gave up on the file; part of a state is in the machine, which starts again
+                f_lerr <= 1'b1; f_abort <= 1'b1; matched <= 1'b0; dbg_end <= END_QUIET; st <= S_IDLE;
+            end
+            else if (l_rs && (sub == 3'd0 || sub == 3'd2)) begin
+                // a new file's first pair came: its header from here, the machine still taken
+                l_rs <= 1'b0; l_w <= 23'd0; st <= S_IDLE;
+            end
+            else if (sub == 3'd0) begin
                 if (!lp_v) begin
                     if (l_pend && f_cnt == 10'd0 && !lp_rd && !f_inc) begin
                         // the file is in
@@ -814,7 +872,7 @@ module x68k_file (
                         if (l_last && !l_bad) begin pn <= 15'd0; po <= 9'd0; sub <= 3'd0; st <= S_LD_ZERO; end
                         else begin
                             // short: part of a state is in the machine, which starts again
-                            f_lerr <= 1'b1; f_abort <= 1'b1; matched <= 1'b0; st <= S_IDLE;
+                            f_lerr <= 1'b1; f_abort <= 1'b1; matched <= 1'b0; dbg_end <= END_SHORT; st <= S_IDLE;
                         end
                     end
                 end
@@ -864,7 +922,7 @@ module x68k_file (
         S_LD_ZERO: begin
             // the blocks left out filled with zeros, the VRAMs' marked ones copied from the staging area
             if (sub == 3'd0) begin
-                if (pn >= nblk) begin f_lok <= 1'b1; tmr <= 28'd0; st <= S_LD_WAIT; end
+                if (pn >= nblk) begin f_lok <= 1'b1; tmr <= 28'd0; rp_end <= END_OK; st <= S_LD_WAIT; end
                 else begin bmr_a <= pn[13:4]; sub <= 3'd5; end
             end
             else if (sub == 3'd5) sub <= 3'd6;           // the bitmap's word, two clocks on
@@ -936,7 +994,7 @@ module x68k_file (
         S_LD_RP: begin
             // the shadow written back, slot by slot in the replay's order, each lane the program wrote
             if (sub == 3'd0) begin
-                if (rp_ph == 4'd12) begin tmr <= 28'd0; st <= S_LD_SET; end
+                if (rp_ph == 4'd12) begin tmr <= 28'd0; wt <= 16'd0; st <= S_LD_SET; end
                 else begin rp_s <= rp_rng[17:9]; sub <= 3'd1; end
             end
             else if (sub == 3'd1) begin shr_a <= rp_s; sub <= 3'd2; end
@@ -976,8 +1034,11 @@ module x68k_file (
                 // the FM chip takes a write through its synchroniser (two of its 2 MHz cycles), and a data
                 // write for 20-FF waits for its register's turn of the 32 (its busy flag, up to 16 us): an
                 // address written sooner overtakes it and the data is lost. So 6 us, then its busy flag down
-                if (tmr >= 28'd240 && !opm_busy)
+                if (tmr >= 28'd240 && (!opm_busy || tmr >= CLK_1MS)) begin
+                    // a busy flag up for 1 ms: given up on, the replay goes on
+                    if (opm_busy) rp_end <= END_BUSY;
                     sub <= (a_ad[1] == 1'b0 && rp_s != 9'h0E9) ? 3'd4 : 3'd6;
+                end
             end
             else if (sub == 3'd6) begin
                 // the next slot
@@ -992,10 +1053,15 @@ module x68k_file (
             // round its 64 in 16 us), so x68k_state's go puts back the counter it already has: its register
             // rotors turn with the counter and were written by it in the replay, and a counter put back
             // elsewhere would move every register to another channel and operator
-            if (!scan_ok && tmr < 28'd10000000) tmr <= 28'd0;
-            else if (tmr >= 28'd4096 && opm_phase == l_ph && ph_q != l_ph) begin
-                ld_run <= 1'b0; tmr <= 28'd0;
-                st <= S_LD_GO;
+            // (its phase not come round in 1 ms: given up on, the machine frozen as it is)
+            if (!scan_ok && tmr < 28'd10000000) begin tmr <= 28'd0; wt <= 16'd0; end
+            else if (tmr >= 28'd4096) begin
+                if ((opm_phase == l_ph && ph_q != l_ph) || wt == CLK_1MS[15:0]) begin
+                    if (!(opm_phase == l_ph && ph_q != l_ph)) rp_end <= END_PHASE;
+                    ld_run <= 1'b0; tmr <= 28'd0;
+                    st <= S_LD_GO;
+                end
+                else wt <= wt + 16'd1;
             end
 
         S_LD_GO: begin
@@ -1006,12 +1072,15 @@ module x68k_file (
             if (tmr == 28'd8) ld_hold <= 1'b0;
             if (tmr == 28'd16) e_go <= 1'b1;
             if (tmr > 28'd24 && (e_status == 2'd0 || e_status == 2'd3)) begin
-                matched <= 1'b0; ld_mclr_stop <= 1'b0; st <= S_IDLE;
+                matched <= 1'b0; ld_mclr_stop <= 1'b0; dbg_end <= rp_end; st <= S_IDLE;
             end
         end
 
         default: st <= S_IDLE;
         endcase
+
+        // a Savestate Load with no load under way (none, a save's, or the shadow clearing after a reset): refused
+        if (f_load && !matched && st != S_REF) begin f_lerr <= 1'b1; f_lok <= 1'b0; end
 
         if (matched && f_cnt > dbg_fmax) dbg_fmax <= f_cnt;
         if (f_inc && !f_dec) f_cnt <= f_cnt + 10'd1;
@@ -1024,7 +1093,7 @@ module x68k_file (
             a_go <= 1'b0; a_bsy <= 1'b0; fd_go <= 1'b0; fd_bsy <= 1'b0;
             m_mem <= 1'b0; m_rd <= 1'b0; m_wr <= 2'b00; b_bus <= 1'b0; b_ce <= 1'b0; b_rd <= 1'b0; b_wr <= 2'b00;
             ld_run <= 1'b0; ld_mrst <= 1'b0; ld_hold <= 1'b0; ld_crst <= 1'b0; ld_mclr_stop <= 1'b0;
-            f_cnt <= 10'd0; hv <= 1'b0; h_rd <= 1'b0; lp_v <= 1'b0; lp_rd <= 1'b0;
+            f_cnt <= 10'd0; hv <= 1'b0; h_rd <= 1'b0; lp_v <= 1'b0; lp_rd <= 1'b0; l_rs <= 1'b0;
             scc_sel <= 2'b00; scc_lwr <= 2'b00; scc_lrd <= 2'b00; scc_no[0] <= 4'd0; scc_no[1] <= 4'd0;
         end
         dbg_state <= {3'd0, st};
@@ -1036,7 +1105,7 @@ module x68k_file (
         ld_run = 1'b0; ld_mrst = 1'b0; ld_hold = 1'b0; ld_crst = 1'b0; ld_mclr_stop = 1'b0; ld_drop = 1'b0;
         e_save = 1'b0; e_load = 1'b0; e_go = 1'b0; e_rd = 1'b0; e_wr = 1'b0;
         f_cnt = 10'd0; fw_a = 9'd0; wp = 9'd0; fr_p = 9'd0; ram_mb = 4'd12; h_mb = 4'd12;
-        dbg_pass = 16'd0; dbg_marked = 16'd0; f_ha = 22'd0; dbg_fmax = 10'd0;
+        dbg_pass = 16'd0; dbg_marked = 16'd0; f_ha = 22'd0; dbg_fmax = 10'd0; dbg_end = 4'd0; rp_end = 4'd0;
     end
 
 endmodule
