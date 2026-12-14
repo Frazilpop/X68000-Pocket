@@ -33,6 +33,19 @@
 // Where the window already fills the box's width nothing is gained: the Pocket's screen is 10:9,
 // and a picture wider than that is as wide either way. Any other pair keeps the box, so a mode
 // nobody listed is shown whole, as before.
+//
+// 15 KHZ FOR THE DAC (dac15). Analogue's DAC puts out 15 kHz only and lays "Can't be displayed on
+// DAC" over a 31 kHz raster: every 512-line mode here, double-scanned or not. With dac15 on, a frame
+// of over 300 lines goes out one line of each pair, counted from VS: the first line's DE and HS as
+// the board draws them, the second's span blank and its HS swallowed. So a line out is two of the
+// board's long (15.75 kHz, HRL's 15.53), about 284 lines a frame, the refresh the board's, and no
+// line store: a double-scanned picture is whole, a real 512-line one keeps every other line. It goes
+// into the slots a 15 kHz picture already has, so no slot of the screen's changes: 256 wide to
+// 256 x 256 (slot 5), anything wider to 512 x 256 (slot 1), HRL's 384 with every third pixel
+// latched twice, 768 with every third left out, each still 4:3. The crop to HRL's window is off
+// with it (the box goes out, as the X68000's own monitor shows it); Final Fight's stays. dac15 is
+// taken with the slot, at VS, so a frame never changes part way and the lines follow the slot word.
+// With it off every clock of the bus is as before.
 
 `default_nettype none
 
@@ -45,6 +58,7 @@ module pocket_scanout (
     input  wire [7:0]   r, g, b,
 
     input  wire         clk40,
+    input  wire         dac15,          // 15 kHz for the DAC (above), on clk40
     input  wire         black,          // the picture black, the syncs running
     input  wire         cut,            // a save state under way: the board's raster stops, or starts again
                                         // where the file has it
@@ -111,6 +125,7 @@ module pocket_scanout (
     wire o_vb = (o_y < 9'd3)  || (o_y >= 9'd259);
 
     reg         crop = 1'b0;                        // the window goes out, not the box (below)
+    wire        hide;                               // the second line of a pair, for the DAC (below)
     wire        new_pix = own ? (o_div == 3'd1) : (s_tog ^ s_tog_d);
     wire        b_hb    = own ? o_hb : s_hb;            // the box
     wire        b_vb    = own ? o_vb : s_vb;
@@ -120,14 +135,17 @@ module pocket_scanout (
     wire        m_vb    = crop ? w_vb : b_vb;
     wire        m_hs    = own ? (o_x >= 9'd4 && o_x < 9'd20) : s_hs;
     wire        m_vs    = own ? (o_y == 9'd0) : s_vs;
-    wire        s_de    = ~(m_hb | m_vb);
+    reg         s_hs_d = 1'b0, s_vs_d = 1'b0, hs_pend = 1'b0, line_ok = 1'b0;
+    wire        vs_rise = m_vs & ~s_vs_d;
+    wire        out_hb  = m_hb | hide;              // a line dropped for the DAC is all blank
+    wire        s_de    = ~(out_hb | m_vb);
 
     // ---------------------------------------------------------------- overlay
     wire [7:0] dr, dg, db;
     pocket_diag u_diag (
         .clk    (clk40),
         .ce_pix (new_pix),
-        .hblank (m_hb),
+        .hblank (out_hb),
         .vblank (m_vb),
         .r_in   (s_rgb[23:16]), .g_in (s_rgb[15:8]), .b_in (s_rgb[7:0]),
         .enable (diag_on),
@@ -148,6 +166,9 @@ module pocket_scanout (
     wire       de_w = ~(w_hb | w_vb);
     reg  [9:0] xb = 10'd0, yb = 10'd0, wb = 10'd0, xw = 10'd0, yw = 10'd0, ww = 10'd0;
     reg        seen_b = 1'b0, seen_w = 1'b0, vs_q = 1'b0, crop_next = 1'b0;
+    reg        half = 1'b0, half_next = 1'b0;      // one line of each pair goes out (dac15)
+    reg  [1:0] wide = 2'd0, wide_next = 2'd0;      // 1: 384 to 512, every third pixel twice; 2: 768 to 512,
+                                                   //   every third left out (dac15)
     reg  [2:0] slot = 3'd3;
     wire       crop6 = wb == 10'd512 && yb == 10'd256 && ww == 10'd384 && yw == 10'd224;
     wire       crop7 = wb == 10'd384 && yb == 10'd512 && ww == 10'd256 && yw == 10'd512;
@@ -177,8 +198,15 @@ module pocket_scanout (
             yb        <= 10'd0;
             yw        <= 10'd0;
             crop      <= crop_next;
-            crop_next <= crop6 | crop7;
-            slot      <= crop6 ? 3'd6 : crop7 ? 3'd7 :
+            crop_next <= crop6 | (crop7 & ~dac15);
+            half      <= half_next;
+            half_next <= dac15 & (yb > 10'd300);
+            wide      <= wide_next;
+            wide_next <= (!dac15 || crop6) ? 2'd0 :
+                         (wb > 10'd256 && wb <= 10'd384) ? 2'd1 : (wb > 10'd512) ? 2'd2 : 2'd0;
+            slot      <= crop6 ? 3'd6 :
+                         dac15 ? ((wb <= 10'd256) ? 3'd5 : 3'd1) :
+                         crop7 ? 3'd7 :
                          (yb > 10'd300) ?
                          ((wb <= 10'd256) ? 3'd0 : (wb <= 10'd384) ? 3'd2 :
                           (wb <= 10'd512) ? 3'd4 : 3'd3) :
@@ -202,14 +230,30 @@ module pocket_scanout (
     end
     wire       cut_black = cut | cut_now | (|cut_hist);
 
+    // ------------------------------------------------------ 15 kHz for the DAC
+    // drop: the line now is the second of its pair, counted from VS (the first HS after it starts line
+    // 0, kept). p3: the pixel's place in threes along the line, for the widths; dup_q: the clock after a
+    // pixel latched once more. HRL's pixels are at least two clocks apart, so the repeat never meets the
+    // next one.
+    reg        drop = 1'b1, dup_q = 1'b0;
+    reg  [1:0] p3 = 2'd0;
+    wire       hs_rise = m_hs & ~s_hs_d;
+    always @(posedge clk40) begin
+        if (vs_rise)      drop <= ~hs_rise;
+        else if (hs_rise) drop <= ~drop;
+        if (new_pix) p3 <= s_de ? ((p3 == 2'd2) ? 2'd0 : p3 + 2'd1) : 2'd0;
+        dup_q <= new_pix & s_de & wide[0] & (p3 == 2'd2);
+    end
+    assign     hide  = half & drop & ~own;
+    wire       hs_keep = ~half | own | vs_rise | drop;  // the HS starts a line that goes out
+    wire       latch = (new_pix & ~(wide[1] & (p3 == 2'd2))) | dup_q;
+
     // -------------------------------------------------------------------- bus
     // s_de is the level of the latest pixel, and changes only with one: DE rises on a line's first
     // pixel and falls on the first blank one after its last, SKIP fills the clocks between. DE may
     // only rise once an HS has gone out since it last fell, so a raster with no syncs (the CRTC before
     // the IPL has set it) gives no DE at all rather than one APF can't read.
-    reg        s_hs_d = 1'b0, s_vs_d = 1'b0, hs_pend = 1'b0, line_ok = 1'b0;
     reg [1:0]  since_vs = 2'd3;
-    wire       vs_rise = m_vs & ~s_vs_d;
     wire       de_next = s_de & (video_de | line_ok);
     always @(posedge clk40) begin
         s_hs_d <= m_hs;
@@ -221,7 +265,7 @@ module pocket_scanout (
 
         // HS out only with DE low in this clock and the one before it; DE no sooner than a clock after
         video_hs <= 1'b0;
-        if ((m_hs & ~s_hs_d) || hs_pend) begin
+        if ((hs_rise & hs_keep) || hs_pend) begin
             if (since_vs >= 2'd2 && !vs_rise && !de_next && !video_de) begin
                 video_hs <= 1'b1;
                 hs_pend  <= 1'b0;
@@ -232,9 +276,11 @@ module pocket_scanout (
         else if (de_next)          line_ok <= 1'b0;
 
         video_de   <= de_next;
-        video_skip <= de_next & ~new_pix;
-        if (de_next)
-            video_rgb <= (black | cut_black) ? 24'd0 : {dr, dg, db};
+        video_skip <= de_next & ~latch;
+        if (de_next) begin
+            if (!dup_q)                                // a repeat keeps the pixel it repeats
+                video_rgb <= (black | cut_black) ? 24'd0 : {dr, dg, db};
+        end
         else if (video_de)
             video_rgb <= {8'd0, slot, 13'd0};          // DE has just fallen
         else

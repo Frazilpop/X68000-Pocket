@@ -52,6 +52,12 @@ module sim_port (
   input  wire [23:0] t_ss_prst,
   input  wire [1:0]  t_ss_hold,
   input  wire [1:0]  t_ss_frc,
+  // the scan-out against a reference (build.sh with SCANOUT_REF=<commit>): that commit's pocket_scanout and
+  // this tree's with dac15 held off, both on core_top's scan-out's inputs. t_ref_diff counts the clocks
+  // their buses differ; the reference's bus comes out, for the 15 kHz picture to be set beside it
+  output wire [23:0] t_ref_rgb,
+  output wire        t_ref_de, t_ref_hs, t_ref_vs, t_ref_skip,
+  output int unsigned t_ref_diff,
   output reg  [15:0] gv_busy_peak,
   output reg  [15:0] gv_busy_line,
   output reg  [7:0]  gv_wait_peak
@@ -135,6 +141,40 @@ module sim_port (
   assign t_drv   = {u_core.touch1, u_core.touch0, u_core.pre_off, 1'b0, u_core.drv1_r, u_core.drv0_r};
   assign t_fd    = {u_core.fd_eject_cmd, u_core.fd_swap_ok, u_core.fd_wait_on == u_core.FD_SWAP_ON, u_core.fd_mounted,
                     u_core.fd_ejected, u_core.u_x68k.chip.fdc_indisk};
+
+`ifdef SCANOUT_REF
+  wire [23:0] o_rgb;
+  wire        o_de, o_hs, o_vs, o_skip;
+  pocket_scanout_ref u_scan_ref (
+    .clk80(u_core.u_scanout.clk80), .ce(u_core.u_scanout.ce), .hs(u_core.u_scanout.hs), .vs(u_core.u_scanout.vs),
+    .hb(u_core.u_scanout.hb), .vb(u_core.u_scanout.vb), .hbw(u_core.u_scanout.hbw), .vbw(u_core.u_scanout.vbw),
+    .r(u_core.u_scanout.r), .g(u_core.u_scanout.g), .b(u_core.u_scanout.b), .clk40(u_core.u_scanout.clk40),
+    .black(u_core.u_scanout.black), .cut(u_core.u_scanout.cut), .own_raster(u_core.u_scanout.own_raster),
+    .diag_on(u_core.u_scanout.diag_on), .bars(u_core.u_scanout.bars), .msg(u_core.u_scanout.msg),
+    .flags(u_core.u_scanout.flags), .cnt(u_core.u_scanout.cnt),
+    .video_rgb(t_ref_rgb), .video_de(t_ref_de), .video_hs(t_ref_hs), .video_vs(t_ref_vs), .video_skip(t_ref_skip)
+  );
+  pocket_scanout u_scan_off (
+    .clk80(u_core.u_scanout.clk80), .ce(u_core.u_scanout.ce), .hs(u_core.u_scanout.hs), .vs(u_core.u_scanout.vs),
+    .hb(u_core.u_scanout.hb), .vb(u_core.u_scanout.vb), .hbw(u_core.u_scanout.hbw), .vbw(u_core.u_scanout.vbw),
+    .r(u_core.u_scanout.r), .g(u_core.u_scanout.g), .b(u_core.u_scanout.b), .clk40(u_core.u_scanout.clk40),
+    .dac15(1'b0),
+    .black(u_core.u_scanout.black), .cut(u_core.u_scanout.cut), .own_raster(u_core.u_scanout.own_raster),
+    .diag_on(u_core.u_scanout.diag_on), .bars(u_core.u_scanout.bars), .msg(u_core.u_scanout.msg),
+    .flags(u_core.u_scanout.flags), .cnt(u_core.u_scanout.cnt),
+    .video_rgb(o_rgb), .video_de(o_de), .video_hs(o_hs), .video_vs(o_vs), .video_skip(o_skip)
+  );
+  reg [3:0] ref_start = 4'd0;
+  initial t_ref_diff = 0;
+  always @(posedge clk40) begin
+    if (ref_start != 4'hF) ref_start <= ref_start + 4'd1;
+    else if ({t_ref_rgb, t_ref_de, t_ref_hs, t_ref_vs, t_ref_skip} != {o_rgb, o_de, o_hs, o_vs, o_skip}) t_ref_diff <= t_ref_diff + 1;
+  end
+`else
+  assign t_ref_rgb = 24'd0;
+  assign {t_ref_de, t_ref_hs, t_ref_vs, t_ref_skip} = 4'd0;
+  assign t_ref_diff = 0;
+`endif
 
   wire gv_hcomp = u_core.u_x68k.chip.gvram_psram_i.hcomp;
   wire gv_fill  = u_core.u_x68k.chip.gvram_psram_i.fill_active | u_core.u_x68k.chip.gvram_psram_i.clr_active;

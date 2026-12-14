@@ -63,6 +63,8 @@ static struct {
     std::vector<int> save;
     std::vector<Press> press;
     std::vector<Event> drive0, drive1, menu, reset, overlay, reload, keyset;
+    std::vector<Event> dac15;      // --dac15 F:0|1, 15 kHz for the DAC (persisted: frame 0 is written before Reset Exit)
+    int ctype = 0;                 // --ctype N: player 1's controller type, cont1_key[31:28] (1 the Pocket's own; 0 as docked)
     int seek_us = 500, kb_us = 100, rom_us = -1;
     int pad = 0;                   // Pad type, as persisted
     bool apf_launch = false;       // APF writes the drives' settings off their defaults and back as it starts the core
@@ -267,6 +269,57 @@ static void png_write(const std::string &path, int w, int h) {
 #ifdef SIM_PORT
 static bool gv_clr_pending;   // t_clr, held for one rising edge of clk40 after a frame
 #endif
+static int hs_n, hs_n_last;   // HS on the bus in the frame under way, and in the last
+#ifdef SIM_PORT
+// The 15 kHz picture against the reference's (build.sh SCANOUT_REF): the reference's bus caught as the main one is,
+// and at each VS the frame just ended set beside it. Halved (the reference twice as tall): each line out is the
+// reference's line 2k+p, p fixed for the frame, its pixels mapped back (512 from 384: a b c c; 512 from 768: a b of
+// a b c), and the pair 2k, 2k+1 compared too (equal in a double-scanned picture). Otherwise: line for line, pixel for
+// pixel. A line a frame goes to dac.txt, and each kind of frame is printed once.
+static std::vector<uint32_t> rfb(1024 * 1024);
+static int rfx, rfy, rfw, ref_slot_word = -1, ref_slot_shown = -1;
+static long dac_frames, dac_bad_frames, dac_pairs_unequal;
+static FILE *dac_f;
+static std::map<std::string, long> dac_kinds;
+static inline void ref_line_end() {
+    if (rfx > 0) { if (rfx > rfw) rfw = rfx; if (rfy < 1023) rfy++; }
+    rfx = 0;
+}
+static int dac_src_x(int x, int wm, int wr) {
+    if (wm == wr) return x;
+    if (wr * 4 == wm * 3) return (x / 4) * 3 + std::min(x % 4, 2);     // 384 to 512
+    if (wr * 2 == wm * 3) return (x / 2) * 3 + x % 2;                   // 768 to 512
+    return -1;
+}
+static void dac_compare() {
+    int wm = fw, hm = fy, wr = rfw, hr = rfy;
+    if (!hm || !hr || !dac_f) return;
+    bool half = hr == 2 * hm;
+    long bad = 0, pairs = 0; int p = 0, first_bad = -1;
+    if (half) {
+        auto line_eq = [&](int k, int pp) {
+            for (int x = 0; x < wm; x++) { int sx = dac_src_x(x, wm, wr); if (sx < 0 || fb[k * 1024 + x] != rfb[(2 * k + pp) * 1024 + sx]) return false; }
+            return true;
+        };
+        for (int k = 0; k < hm; k++) { if (!line_eq(k, 0)) { if (line_eq(k, 1)) p = 1; break; } }
+        for (int k = 0; k < hm; k++) {
+            if (!line_eq(k, p)) { bad++; if (first_bad < 0) first_bad = k; }
+            if (memcmp(&rfb[2 * k * 1024], &rfb[(2 * k + 1) * 1024], wr * 4)) pairs++;
+        }
+    } else {
+        for (int k = 0; k < std::min(hm, hr); k++)
+            for (int x = 0; x < wm; x++) { int sx = dac_src_x(x, wm, wr); if (sx < 0 || fb[k * 1024 + x] != rfb[k * 1024 + sx]) { bad++; if (first_bad < 0) first_bad = k; break; } }
+        bad += std::abs(hm - hr);
+    }
+    dac_frames++; if (bad) dac_bad_frames++; dac_pairs_unequal += pairs;
+    fprintf(dac_f, "%d ref %dx%d slot %d, out %dx%d slot %d, %d HS%s p %d: %ld lines differ (first %d), %ld pairs unequal\n",
+            frame_no + 1, wr, hr, ref_slot_shown, wm, hm, slot_shown, hs_n, half ? " halved" : "", p, bad, first_bad, pairs);
+    char k[128]; snprintf(k, sizeof k, "ref %dx%d slot %d -> %dx%d slot %d%s, %d HS, %s", wr, hr, ref_slot_shown, wm, hm, slot_shown,
+                          half ? " halved" : "", hs_n, bad ? "lines differ" : "whole");
+    if (!dac_kinds.count(k)) { printf("frame %d: DAC %s\n", frame_no + 1, k); fflush(stdout); }
+    dac_kinds[k]++;
+}
+#endif
 static void frame_end() {
     int w = fw, h = fy;
     if (h == 0) { fx = 0; slot_shown = slot_word; return; }     // none of it drawn: not a frame yet
@@ -287,7 +340,7 @@ static void frame_end() {
 #endif
         fflush(frames_f);
         if (frames_after_f) { fprintf(frames_after_f, "%d %d %d %d %08x\n", frame_no - letgo_frame, w, h, slot_shown, c); fflush(frames_after_f); }
-        char m[64]; snprintf(m, sizeof m, "%dx%d slot %d", w, h, slot_shown);
+        char m[64]; snprintf(m, sizeof m, "%dx%d slot %d, %d HS", w, h, slot_shown, hs_n_last);
         if (!modes_seen.count(m)) { modes_seen[m] = frame_no; printf("frame %d: mode %s\n", frame_no, m); }
         bool save = opt.every && frame_no % opt.every == 0;
         for (int s : opt.save) if (s == frame_no) save = true;
@@ -417,6 +470,7 @@ static FILE *apf_log_f;
 static bool menu_now, menu_want;
 static int drive0_want = 0, drive1_want = 1, overlay_want = 0, reset_want = 0, reload_want = 0, keyset_want = 0;
 static int drive0_now = 0, drive1_now = 1, overlay_now = 0, keyset_now = 0;
+static int dac15_want = 0, dac15_now = 0;
 // --hold-read-at-load: the read held across the load
 static bool hr_on;
 static uint32_t hr_cmd, hr_id, hr_off, hr_addr, hr_len;
@@ -484,6 +538,7 @@ startup:
     if (drive0_want != 0) { drive0_now = drive0_want; BR_WR(0xF1000020, drive0_now); }
     if (drive1_want != 1) { drive1_now = drive1_want; BR_WR(0xF1000024, drive1_now); }
     if (opt.pad) BR_WR(0xF1000028, opt.pad);
+    if (dac15_want) { dac15_now = dac15_want; BR_WR(0xF1000030, dac15_now); }
     HOST_CMD(0x0090, 0, opt.rtc_date, opt.rtc_time);   // the time
     HOST_CMD(0x008F, 0, 0, 0);          // all complete
     HOST_CMD(0x0011, 0, 0, 0);          // Reset Exit
@@ -523,6 +578,7 @@ startup:
         if (drive1_want != drive1_now) { drive1_now = drive1_want; BR_WR(0xF1000024, drive1_now); printf("APF: drive 1 = %d at frame %d\n", drive1_now, frame_no); }
         if (overlay_want != overlay_now) { overlay_now = overlay_want; BR_WR(0xF1000014, overlay_now); }
         if (keyset_want != keyset_now) { keyset_now = keyset_want; BR_WR(0xF100002C, keyset_now); printf("APF: keys on X, Y = %d at frame %d\n", keyset_now, frame_no); }
+        if (dac15_want != dac15_now) { dac15_now = dac15_want; BR_WR(0xF1000030, dac15_now); printf("APF: 15 kHz for the DAC = %d at frame %d\n", dac15_now, frame_no); }
         if (reset_want) { reset_want = 0; BR_WR(0xF100000C, 1); ram_check_due = true; printf("APF: reset at frame %d\n", frame_no); }
         // A game loaded again from the menu, with the core kept: the menu open, APF's start again from Reset Enter, and
         // no word that the menu has closed (the worst the Pocket could do short of loading the bitstream again)
@@ -921,7 +977,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --dac15 F:0|1 (15 kHz for the DAC)  --ctype N (player 1's controller type)");
     exit(2);
 }
 
@@ -1182,6 +1238,8 @@ int main(int argc, char **argv) {
         else if (a == "--menu") opt.menu.push_back(parse_ev(next()));
         else if (a == "--overlay") opt.overlay.push_back(parse_ev(next()));
         else if (a == "--keyset") opt.keyset.push_back(parse_ev(next()));
+        else if (a == "--dac15") opt.dac15.push_back(parse_ev(next()));
+        else if (a == "--ctype") opt.ctype = atoi(next());
         else if (a == "--reset") { Event e{atoi(next()), 1}; opt.reset.push_back(e); }
         else if (a == "--reload") { Event e{atoi(next()), 1}; opt.reload.push_back(e); }
         else if (a == "--reload-disks") opt.reload_disks = atoi(next());
@@ -1231,6 +1289,9 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 7; i++) if (!opt.disk[i].empty() && !slurp(opt.disk[i], disks[i])) { fprintf(stderr, "no disk at %s\n", opt.disk[i].c_str()); return 2; }
     if (!opt.sav_in.empty() && !slurp(opt.sav_in, sav)) { fprintf(stderr, "no save at %s\n", opt.sav_in.c_str()); return 2; }
     frames_f = fopen((opt.out + "/frames.txt").c_str(), "w");
+#ifdef SCANOUT_REF
+    dac_f = fopen((opt.out + "/dac.txt").c_str(), "w");
+#endif
     if (!opt.trace.empty()) trace_f = fopen(opt.trace.c_str(), "w");
     if (!opt.io_log.empty()) io_log_f = fopen(opt.io_log.c_str(), "w");
     if (opt.audio) {
@@ -1256,6 +1317,7 @@ int main(int argc, char **argv) {
 #ifdef SIM_PORT
     for (auto &e : opt.drive0) if (e.frame == 0) drive0_want = e.value;
     for (auto &e : opt.drive1) if (e.frame == 0) drive1_want = e.value;
+    for (auto &e : opt.dac15) if (e.frame == 0) dac15_want = e.value;
     apf_log_f = fopen((opt.out + "/apf.log").c_str(), "w");
     Co apf = apf_main();
     apf_h = apf.h; apf_wait = 1;
@@ -1286,13 +1348,14 @@ int main(int argc, char **argv) {
         for (auto &e : opt.menu) if (e.frame == frame_no) menu_want = e.value;
         for (auto &e : opt.overlay) if (e.frame == frame_no) overlay_want = e.value;
         for (auto &e : opt.keyset) if (e.frame == frame_no) keyset_want = e.value;
+        for (auto &e : opt.dac15) if (e.frame == frame_no) dac15_want = e.value;
         for (auto &e : opt.reset) if (e.frame == frame_no) reset_want = 1;
         for (auto &e : opt.reload) if (e.frame == frame_no) reload_want = 1;
 #endif
         keys = 0;
         for (auto &p : opt.press) if (frame_no >= p.frame && frame_no < p.frame + p.n) keys |= p.keys;
 #ifdef SIM_PORT
-        t->cont1_key = keys;
+        t->cont1_key = keys | (uint32_t)opt.ctype << 28;
 #else
         // 2-button pad, active low: up, down, left, right, A, B on the port as the machine reads it
         uint32_t j = 0x3F;
@@ -1347,6 +1410,22 @@ int main(int argc, char **argv) {
                 // high and SKIP low; the word on the first clock after DE falls, the last such in a line
                 static bool de_q, hs_q, de_this_line, de_this_frame;
                 static int since_vs = 99;
+#ifdef SCANOUT_REF
+                if (t->t_ref_hs) ref_line_end();
+                if (t->t_ref_vs) {
+                    ref_line_end();
+                    if (t->video_vs) { line_end(); dac_compare(); }
+                    rfy = 0; rfw = 0; rfx = 0; ref_slot_shown = ref_slot_word;
+                }
+                {
+                    static bool rde_q;
+                    if (t->t_ref_de) { if (!t->t_ref_skip && rfx < 1024) rfb[rfy * 1024 + rfx++] = t->t_ref_rgb; }
+                    else if (rde_q) ref_slot_word = (t->t_ref_rgb >> 13) & 7;
+                    rde_q = t->t_ref_de;
+                }
+#endif
+                if (t->video_hs) hs_n++;
+                if (t->video_vs) { hs_n_last = hs_n; hs_n = 0; }
                 if (t->video_vs) {
                     // the screen takes 47 to about 61 Hz: a frame with a picture outside that is counted. (A VS
                     // straight after a line with DE is fine: Final Fight's 15 kHz box was that on the card, 9 Nov.)
@@ -1459,6 +1538,12 @@ int main(int argc, char **argv) {
     }
 #ifdef SIM_PORT
     print_ss_overlay("at the end");
+#endif
+#ifdef SCANOUT_REF
+    printf("scan-out with dac15 off against the reference: %u clocks differ\n", t->t_ref_diff);
+    printf("15 kHz for the DAC against the reference: %ld frames, %ld with lines that differ, %ld unequal pairs in the halved\n",
+           dac_frames, dac_bad_frames, dac_pairs_unequal);
+    for (auto &kv : dac_kinds) printf("  %6ld  %s\n", kv.second, kv.first.c_str());
 #endif
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
     FILE *j = fopen((opt.out + "/run.json").c_str(), "w");

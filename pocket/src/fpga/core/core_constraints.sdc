@@ -68,7 +68,9 @@ set_multicycle_path -from {*|fx68k:MPU|*} -setup 2
 set_multicycle_path -from {*|fx68k:MPU|*} -hold 1
 set_multicycle_path -to   {*|fx68k:MPU|*} -setup 2
 set_multicycle_path -to   {*|fx68k:MPU|*} -hold 1
-set_false_path -from {*|contcont:cont|contval*}
+# contval is upstream's contrast stepping, read only by vidcont; the save state's chain shifts through it
+# every clock, so only its paths into vidcont are cut.
+set_false_path -from {*|contcont:cont|contval*} -to [get_keepers {*|vidcont:*|*}]
 set_false_path -from {*~portb_we_reg} -to {*VLBUF*}
 set_multicycle_path -to {*|sprram:spmem|bgvram:*} -setup 2
 set_multicycle_path -to {*|sprram:spmem|bgvram:*} -hold 1

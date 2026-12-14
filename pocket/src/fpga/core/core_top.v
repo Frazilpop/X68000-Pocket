@@ -333,6 +333,10 @@ synch_3 s_rstn40 (.i(reset_n), .o(reset_n_40), .clk(clk40), .rise(), .fall());
 //   0xF1000024 [2:0]  Drive 1: the same, file 2 unless told
 //   0xF1000028 [2:0]  Pad type: 0 Auto, 1 two buttons, 2 Mega Drive 3, 3 Capcom 6, 4 Magical 6
 //   0xF100002C [1:0]  Keys on X, Y: 0 SPACE and RETURN, 1 the 1 and 2 keys, 2 Y and N
+//   0xF1000030 [0]    15 kHz for the DAC (pocket_scanout), kept between launches; it acts only with
+//                     player 1 something other than the Pocket's own controls (cont1_key[31:28] not
+//                     1), so in the Dock: APF tells a core nothing of the DAC, and the Pocket's own
+//                     screen is never changed by it
 
 wire [31:0] cmd_bridge_rd_data;
 wire [31:0] nv_bridge_rd;
@@ -345,6 +349,7 @@ reg  [2:0]  drv0_74  = 3'd0;
 reg  [2:0]  drv1_74  = 3'd1;
 reg  [2:0]  pad_74   = 3'd0;
 reg  [1:0]  keys_74  = 2'd0;
+reg         dac_74   = 1'b0;
 reg  [16:0] hrst_cnt = 17'd0;               //   1 ms at 74.25 MHz = 74,250
 wire        hrst_74  = (hrst_cnt != 17'd0);
 
@@ -358,6 +363,7 @@ always @(posedge clk_74a) begin
         32'hF1000024: drv1_74  <= bridge_wr_data[2:0];
         32'hF1000028: pad_74   <= bridge_wr_data[2:0];
         32'hF100002C: keys_74  <= bridge_wr_data[1:0];
+        32'hF1000030: dac_74   <= bridge_wr_data[0];
         default: ;
         endcase
     end
@@ -373,6 +379,7 @@ always @(posedge clk_74a) begin
     32'hF1000024: bridge_rd_data <= {29'd0, drv1_74};
     32'hF1000028: bridge_rd_data <= {29'd0, pad_74};
     32'hF100002C: bridge_rd_data <= {30'd0, keys_74};
+    32'hF1000030: bridge_rd_data <= {31'd0, dac_74};
     32'hF8??????: bridge_rd_data <= cmd_bridge_rd_data;
     default:      bridge_rd_data <= 32'd0;
     endcase
@@ -553,11 +560,14 @@ wire        host_rst, diag_opt, inmenu;
 wire [2:0]  pad_type;
 wire [1:0]  key_set;
 wire [2:0]  drv0, drv1;
-pocket_sync_bus #(.W(14), .INIT(14'd1 << 3)) s_cfg40 (
+wire        dac_opt;
+wire [3:0]  c1_type;                        //   player 1's controller: 1 the Pocket's own, 0 none, else docked
+pocket_sync_bus #(.W(19), .INIT({4'd1, 15'd1 << 3})) s_cfg40 (
     .clk (clk40),
-    .d   ({hrst_74, diag_74, osnotify_inmenu, keys_74, pad_74, drv1_74, drv0_74}),
-    .q   ({host_rst, diag_opt, inmenu, key_set, pad_type, drv1, drv0})
+    .d   ({cont1_key[31:28], dac_74, hrst_74, diag_74, osnotify_inmenu, keys_74, pad_74, drv1_74, drv0_74}),
+    .q   ({c1_type, dac_opt, host_rst, diag_opt, inmenu, key_set, pad_type, drv1, drv0})
 );
+wire        dac15 = dac_opt & (c1_type != 4'd1);
 
 // The files' sizes settle long before a mount looks at them, and are only looked at for being zero
 // and by the FDC once it's mounted: taken as they stand, the .sdc cuts them. A drive's is that of
@@ -1482,8 +1492,9 @@ X68K_top u_x68k (
 //   6 the last card command: slot id (two digits), its error, the mailbox {waiting on 0x0140, waiting on
 //     a card command, 'bu' in it, 'cm' in it} (0 idle; 5 asked and not taken up, 6 taken up, not done),
 //     then its offset in 512-byte sectors
-//   7 card commands the watchdog gave up on or asked again (two digits, from power-on), then drive 1's
-//     file size in bytes, as the data table gives it
+//   7 card commands the watchdog gave up on or asked again (one digit, from power-on, F for 15 or
+//     more), player 1's controller type (cont1_key[31:28]: 1 the Pocket's own, 0 none, others in the
+//     Dock), then drive 1's file size in bytes, as the data table gives it
 reg  [15:0] frames = 16'd0;
 reg         vb_q = 1'b0;
 always @(posedge clk40) begin
@@ -1500,7 +1511,8 @@ always @(posedge clk40) begin
     t_go_q <= t_read | t_write;
     if ((t_read | t_write) && !t_go_q && ldr_done) sectors <= sectors + 16'd1;
 end
-wire [255:0] diag_cnt = {target_wd_count, 3'd0, size1,
+wire  [3:0] wd_digit = (|target_wd_count[7:4]) ? 4'hF : target_wd_count[3:0];
+wire [255:0] diag_cnt = {wd_digit, c1_type, 3'd0, size1,
                          t_id[7:0], 1'b0, t_err_40, target_wd_state, t_offset[24:9],
                          mounts1, mounts0, sectors,
                          1'b0, drv0, 1'b0, drv0_r, 1'b0, drv1, 1'b0, drv1_r,
@@ -1528,6 +1540,7 @@ pocket_scanout u_scanout (
     .g         (v_g),
     .b         (v_b),
     .clk40     (clk40),
+    .dac15     (dac15),
     .black     (inmenu | ss_busy),
     .cut       (ss_busy),
     .own_raster(~ldr_done),

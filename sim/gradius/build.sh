@@ -32,6 +32,11 @@ if [ "$which" = port ]; then
        "$U/sync_fifo.sv" "$U/sound_i2s.sv" "$M/psram_model.sv" "$PWD/rtl/pocket_mem/pocket_psram_bus.sv" "$PWD/rtl/pocket_mem/pocket_vram_cache.sv"
        "$PWD/rtl/pocket_mem/gvram_psram.sv" "$PWD/rtl/pocket_mem/tvram_psram.sv" "$PWD/rtl/state/x68k_state.sv" "$PWD/rtl/state/x68k_file.sv" "${BOARD[@]}")
   TOP=sim_port; DEF=(-DSIM_PORT -DSS_SCRAMBLE)
+  # SCANOUT_REF=<commit>: that commit's pocket_scanout beside this tree's with dac15 off, compared clock for clock
+  if [ -n "${SCANOUT_REF:-}" ]; then
+    git show "$SCANOUT_REF:pocket/src/fpga/core/pocket_scanout.sv" | sed 's/^module pocket_scanout /module pocket_scanout_ref /' > "$B/gen/pocket_scanout_ref.sv"
+    SRC+=("$B/gen/pocket_scanout_ref.sv"); DEF+=(-DSCANOUT_REF)
+  fi
 else
   SRC=("$S/sim_upstream.sv" "$R/memory/tvram_ddr.sv" "${BOARD[@]}")
   TOP=sim_upstream; DEF=()
