@@ -40,6 +40,8 @@ module sim_port (
   output wire [31:0] t_lba,
   output wire [9:0]  t_drv,               // {touch1, touch0, pre_off, drive 1's file, drive 0's file}
   output wire [9:0]  t_fd,                // {program's eject (2), swap ready, its 5 s up, mounted (2), ejected (2), disk in (2)}
+  output wire [6:0]  t_ss_mon,            // a save's clean point's terms: {vbl, DMAC on the bus, vidcont busy, KBCONV idle,
+                                          //   pocket_kbd idle, FM busy, a sector passing}
   output int unsigned sdram_viol, psram0_viol, psram1_viol,
   output wire [15:0] psram0_bcr, psram1_bcr,
   // graphics VRAM's fetch, the bench's own measure, each since the last t_clr (main.cpp: every frame):
@@ -141,6 +143,9 @@ module sim_port (
   assign t_drv   = {u_core.touch1, u_core.touch0, u_core.pre_off, 1'b0, u_core.drv1_r, u_core.drv0_r};
   assign t_fd    = {u_core.fd_eject_cmd, u_core.fd_swap_ok, u_core.fd_wait_on == u_core.FD_SWAP_ON, u_core.fd_mounted,
                     u_core.fd_ejected, u_core.u_x68k.chip.fdc_indisk};
+
+  assign t_ss_mon = {u_core.ss_vbl, u_core.ss_dma_bus, u_core.ss_vidbusy, u_core.ss_kbidle, u_core.kbd_idle, u_core.ss_opmbusy,
+                     u_core.disk_taking};
 
 `ifdef SCANOUT_REF
   wire [23:0] o_rgb;
