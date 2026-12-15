@@ -4,7 +4,8 @@
 // THE CLOCK. The machine's dots come at 4.9 to 34.8 MHz as the program chooses, from a fractional
 // enable on clk80. APF's video clock stays at 40.0125 MHz in every mode: DE is high across a line's
 // active span, and SKIP is high on every clock of it that carries no new pixel, so the scaler latches
-// one value a dot. Nothing to reprogram when a game changes mode, and no line store beyond the board's own.
+// one value a dot. Nothing to reprogram when a game changes mode, and no line store but the one 15 kHz Docked
+// uses (below).
 //
 // THE CROSSING. clk40 rises with every other edge of clk80, and two pixels are always at least two
 // clocks of clk80 apart, so at most one lands between two edges of clk40. So a pixel is held on clk80
@@ -34,18 +35,21 @@
 // and a picture wider than that is as wide either way. Any other pair keeps the box, so a mode
 // nobody listed is shown whole, as before.
 //
-// 15 KHZ FOR THE DAC (dac15). Analogue's DAC puts out 15 kHz only and lays "Can't be displayed on
-// DAC" over a 31 kHz raster: every 512-line mode here, double-scanned or not. With dac15 on, a frame
-// of over 300 lines goes out one line of each pair, counted from VS: the first line's DE and HS as
-// the board draws them, the second's span blank and its HS swallowed. So a line out is two of the
-// board's long (15.75 kHz, HRL's 15.53), about 284 lines a frame, the refresh the board's, and no
-// line store: a double-scanned picture is whole, a real 512-line one keeps every other line. It goes
-// into the slots a 15 kHz picture already has, so no slot of the screen's changes: 256 wide to
-// 256 x 256 (slot 5), anything wider to 512 x 256 (slot 1), HRL's 384 with every third pixel
-// latched twice, 768 with every third left out, each still 4:3. The crop to HRL's window is off
-// with it (the box goes out, as the X68000's own monitor shows it); Final Fight's stays. dac15 is
-// taken with the slot, at VS, so a frame never changes part way and the lines follow the slot word.
-// With it off every clock of the bus is as before.
+// 15 KHZ DOCKED (dac15). Analogue's DAC puts out 15 kHz only and lays "Can't be displayed on DAC"
+// over a 31 kHz raster: every 512-line mode here, double-scanned or not. With dac15 on, a frame of
+// over 300 lines goes out a line for each pair, counted from VS: the first line kept in a line store
+// and blank on the bus, its HS the one that goes out; the second's DE and pixels, each the mean of
+// the two lines' (the second's HS swallowed). So a line out is two of the board's long (15.75 kHz,
+// HRL's 15.53), about 284 lines a frame, the refresh the board's: a double-scanned picture is
+// exactly as drawn, and a real 512-line one (Human68k's text, a 512-line title) keeps every line,
+// as a mean, so a stroke one line thin stays at half its level instead of going. It goes into the
+// slots a 15 kHz picture already has, so no slot of the screen's changes: 256 wide to 256 x 256
+// (slot 5), anything wider to 512 x 256 (slot 1), HRL's 384 with every third pixel latched twice,
+// 768 two pixels out of three, each the mean of a pixel and the one before it (so every pixel is in
+// one or two of them), each still 4:3. The crop to HRL's window is off with it (the box goes out,
+// as the X68000's own monitor shows it); Final Fight's stays. dac15 is taken with the slot, at VS,
+// so a frame never changes part way and the lines follow the slot word. The overlay is drawn over
+// the means, unblended. With it off every clock of the bus is as before.
 
 `default_nettype none
 
@@ -58,7 +62,7 @@ module pocket_scanout (
     input  wire [7:0]   r, g, b,
 
     input  wire         clk40,
-    input  wire         dac15,          // 15 kHz for the DAC (above), on clk40
+    input  wire         dac15,          // 15 kHz Docked (above), on clk40
     input  wire         black,          // the picture black, the syncs running
     input  wire         cut,            // a save state under way: the board's raster stops, or starts again
                                         // where the file has it
@@ -125,7 +129,8 @@ module pocket_scanout (
     wire o_vb = (o_y < 9'd3)  || (o_y >= 9'd259);
 
     reg         crop = 1'b0;                        // the window goes out, not the box (below)
-    wire        hide;                               // the second line of a pair, for the DAC (below)
+    wire        hide;                               // the first line of a pair, for the DAC (below)
+    wire [23:0] dac_rgb;                            // the pixel, blended for the DAC (below)
     wire        new_pix = own ? (o_div == 3'd1) : (s_tog ^ s_tog_d);
     wire        b_hb    = own ? o_hb : s_hb;            // the box
     wire        b_vb    = own ? o_vb : s_vb;
@@ -137,7 +142,7 @@ module pocket_scanout (
     wire        m_vs    = own ? (o_y == 9'd0) : s_vs;
     reg         s_hs_d = 1'b0, s_vs_d = 1'b0, hs_pend = 1'b0, line_ok = 1'b0;
     wire        vs_rise = m_vs & ~s_vs_d;
-    wire        out_hb  = m_hb | hide;              // a line dropped for the DAC is all blank
+    wire        out_hb  = m_hb | hide;              // a line stored for the DAC is all blank on the bus
     wire        s_de    = ~(out_hb | m_vb);
 
     // ---------------------------------------------------------------- overlay
@@ -147,7 +152,7 @@ module pocket_scanout (
         .ce_pix (new_pix),
         .hblank (out_hb),
         .vblank (m_vb),
-        .r_in   (s_rgb[23:16]), .g_in (s_rgb[15:8]), .b_in (s_rgb[7:0]),
+        .r_in   (dac_rgb[23:16]), .g_in (dac_rgb[15:8]), .b_in (dac_rgb[7:0]),
         .enable (diag_on),
         .bars   (bars),
         .blank  (own),
@@ -168,7 +173,7 @@ module pocket_scanout (
     reg        seen_b = 1'b0, seen_w = 1'b0, vs_q = 1'b0, crop_next = 1'b0;
     reg        half = 1'b0, half_next = 1'b0;      // one line of each pair goes out (dac15)
     reg  [1:0] wide = 2'd0, wide_next = 2'd0;      // 1: 384 to 512, every third pixel twice; 2: 768 to 512,
-                                                   //   every third left out (dac15)
+                                                   //   two of three, blended (dac15)
     reg  [2:0] slot = 3'd3;
     wire       crop6 = wb == 10'd512 && yb == 10'd256 && ww == 10'd384 && yw == 10'd224;
     wire       crop7 = wb == 10'd384 && yb == 10'd512 && ww == 10'd256 && yw == 10'd512;
@@ -230,23 +235,55 @@ module pocket_scanout (
     end
     wire       cut_black = cut | cut_now | (|cut_hist);
 
-    // ------------------------------------------------------ 15 kHz for the DAC
-    // drop: the line now is the second of its pair, counted from VS (the first HS after it starts line
-    // 0, kept). p3: the pixel's place in threes along the line, for the widths; dup_q: the clock after a
-    // pixel latched once more. HRL's pixels are at least two clocks apart, so the repeat never meets the
-    // next one.
-    reg        drop = 1'b1, dup_q = 1'b0;
+    // ------------------------------------------------------ 15 kHz Docked
+    // second: the line now is the second of its pair, counted from VS (the first HS after it starts line
+    // 0, a first). p3: the pixel's place in threes along the line, for the widths; dup_q: the clock after
+    // a pixel latched once more. HRL's pixels are at least two clocks apart, so the repeat never meets
+    // the next one.
+    reg        second = 1'b1, dup_q = 1'b0;
     reg  [1:0] p3 = 2'd0;
     wire       hs_rise = m_hs & ~s_hs_d;
     always @(posedge clk40) begin
-        if (vs_rise)      drop <= ~hs_rise;
-        else if (hs_rise) drop <= ~drop;
+        if (vs_rise)      second <= ~hs_rise;
+        else if (hs_rise) second <= ~second;
         if (new_pix) p3 <= s_de ? ((p3 == 2'd2) ? 2'd0 : p3 + 2'd1) : 2'd0;
         dup_q <= new_pix & s_de & wide[0] & (p3 == 2'd2);
     end
-    assign     hide  = half & drop & ~own;
-    wire       hs_keep = ~half | own | vs_rise | drop;  // the HS starts a line that goes out
-    wire       latch = (new_pix & ~(wide[1] & (p3 == 2'd2))) | dup_q;
+    assign     hide  = half & ~second & ~own;
+    wire       hs_keep = ~half | own | vs_rise | second;  // the HS starts a line that goes out
+    wire       latch = (new_pix & ~(wide[1] & (p3 == 2'd0))) | dup_q;
+
+    // The line store: the first line of a pair written at its pixels' places, read back under the
+    // second's. The read is a clock late, so its address is the place the next pixel will have; l_ok
+    // says the first line had pixels at all (a box starting on a pair's second line has none to blend).
+    (* ramstyle = "no_rw_check, M10K" *) reg [23:0] lbuf [0:1023];
+    reg  [23:0] l_q;
+    reg  [9:0]  lx = 10'd0;
+    reg         l_ok = 1'b0;
+    wire        m_de  = ~(m_hb | m_vb);
+    wire        l_px  = new_pix & m_de;
+    wire [9:0]  lx_nx = hs_rise ? 10'd0 : lx + {9'd0, l_px};
+    always @(posedge clk40) begin
+        lx  <= lx_nx;
+        l_q <= lbuf[lx_nx];
+        if (l_px && !second) lbuf[lx] <= s_rgb;
+        if (hs_rise && second) l_ok <= 1'b0;                  // a pair starts
+        else if (l_px && !second) l_ok <= 1'b1;
+    end
+    function automatic [23:0] mean(input [23:0] a, input [23:0] b);
+        reg [8:0] r, g, bl;
+        begin
+            r  = {1'b0, a[23:16]} + {1'b0, b[23:16]};
+            g  = {1'b0, a[15:8]}  + {1'b0, b[15:8]};
+            bl = {1'b0, a[7:0]}   + {1'b0, b[7:0]};
+            mean = {r[8:1], g[8:1], bl[8:1]};
+        end
+    endfunction
+    // v: the pair's mean; h: v with the pixel before it, where 768 goes to 512 (h_prev: the last v)
+    reg  [23:0] h_prev = 24'd0;
+    wire [23:0] v_rgb  = (half & second & l_ok) ? mean(l_q, s_rgb) : s_rgb;
+    always @(posedge clk40) if (new_pix) h_prev <= v_rgb;
+    assign      dac_rgb = wide[1] ? mean(h_prev, v_rgb) : v_rgb;
 
     // -------------------------------------------------------------------- bus
     // s_de is the level of the latest pixel, and changes only with one: DE rises on a line's first
