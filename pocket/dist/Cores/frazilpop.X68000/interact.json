@@ -147,7 +147,7 @@
                 ]
             },
             {
-                "name": "15 kHz Docked",
+                "name": "15 kHz (Docked)",
                 "id": 24,
                 "type": "check",
                 "enabled": true,

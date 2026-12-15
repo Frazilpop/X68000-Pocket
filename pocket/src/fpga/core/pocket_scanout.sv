@@ -4,7 +4,7 @@
 // THE CLOCK. The machine's dots come at 4.9 to 34.8 MHz as the program chooses, from a fractional
 // enable on clk80. APF's video clock stays at 40.0125 MHz in every mode: DE is high across a line's
 // active span, and SKIP is high on every clock of it that carries no new pixel, so the scaler latches
-// one value a dot. Nothing to reprogram when a game changes mode, and no line store but the one 15 kHz Docked
+// one value a dot. Nothing to reprogram when a game changes mode, and no line store but the one 15 kHz (Docked)
 // uses (below).
 //
 // THE CROSSING. clk40 rises with every other edge of clk80, and two pixels are always at least two
@@ -35,7 +35,7 @@
 // and a picture wider than that is as wide either way. Any other pair keeps the box, so a mode
 // nobody listed is shown whole, as before.
 //
-// 15 KHZ DOCKED (dac15). Analogue's DAC puts out 15 kHz only and lays "Can't be displayed on DAC"
+// 15 KHZ (DOCKED) (dac15). Analogue's DAC puts out 15 kHz only and lays "Can't be displayed on DAC"
 // over a 31 kHz raster: every 512-line mode here, double-scanned or not. With dac15 on, a frame of
 // over 300 lines goes out a line for each pair, counted from VS: the first line kept in a line store
 // and blank on the bus, its HS the one that goes out; the second's DE and pixels, each the mean of
@@ -62,7 +62,7 @@ module pocket_scanout (
     input  wire [7:0]   r, g, b,
 
     input  wire         clk40,
-    input  wire         dac15,          // 15 kHz Docked (above), on clk40
+    input  wire         dac15,          // 15 kHz (Docked) (above), on clk40
     input  wire         black,          // the picture black, the syncs running
     input  wire         cut,            // a save state under way: the board's raster stops, or starts again
                                         // where the file has it
@@ -235,7 +235,7 @@ module pocket_scanout (
     end
     wire       cut_black = cut | cut_now | (|cut_hist);
 
-    // ------------------------------------------------------ 15 kHz Docked
+    // ------------------------------------------------------ 15 kHz (Docked)
     // second: the line now is the second of its pair, counted from VS (the first HS after it starts line
     // 0, a first). p3: the pixel's place in threes along the line, for the widths; dup_q: the clock after
     // a pixel latched once more. HRL's pixels are at least two clocks apart, so the repeat never meets

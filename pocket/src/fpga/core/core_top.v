@@ -333,7 +333,7 @@ synch_3 s_rstn40 (.i(reset_n), .o(reset_n_40), .clk(clk40), .rise(), .fall());
 //   0xF1000024 [2:0]  Drive 1: the same, file 2 unless told
 //   0xF1000028 [2:0]  Pad type: 0 Auto, 1 two buttons, 2 Mega Drive 3, 3 Capcom 6, 4 Magical 6
 //   0xF100002C [1:0]  Keys on X, Y: 0 SPACE and RETURN, 1 the 1 and 2 keys, 2 Y and N
-//   0xF1000030 [0]    15 kHz Docked (pocket_scanout), kept between launches; it acts only with
+//   0xF1000030 [0]    15 kHz (Docked) (pocket_scanout), kept between launches; it acts only with
 //                     player 1 something other than the Pocket's own controls (cont1_key[31:28] not
 //                     1), so in the Dock: APF tells a core nothing of the DAC, and the Pocket's own
 //                     screen is never changed by it

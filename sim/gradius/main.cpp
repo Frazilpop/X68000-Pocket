@@ -63,7 +63,7 @@ static struct {
     std::vector<int> save;
     std::vector<Press> press;
     std::vector<Event> drive0, drive1, menu, reset, overlay, reload, keyset;
-    std::vector<Event> dac15;      // --dac15 F:0|1, 15 kHz Docked (persisted: frame 0 is written before Reset Exit)
+    std::vector<Event> dac15;      // --dac15 F:0|1, 15 kHz (Docked) (persisted: frame 0 is written before Reset Exit)
     int ctype = 0;                 // --ctype N: player 1's controller type, cont1_key[31:28] (1 the Pocket's own; 0 as docked)
     int seek_us = 500, kb_us = 100, rom_us = -1;
     int pad = 0;                   // Pad type, as persisted
@@ -642,7 +642,7 @@ startup:
         if (drive1_want != drive1_now) { drive1_now = drive1_want; BR_WR(0xF1000024, drive1_now); printf("APF: drive 1 = %d at frame %d\n", drive1_now, frame_no); }
         if (overlay_want != overlay_now) { overlay_now = overlay_want; BR_WR(0xF1000014, overlay_now); }
         if (keyset_want != keyset_now) { keyset_now = keyset_want; BR_WR(0xF100002C, keyset_now); printf("APF: keys on X, Y = %d at frame %d\n", keyset_now, frame_no); }
-        if (dac15_want != dac15_now) { dac15_now = dac15_want; BR_WR(0xF1000030, dac15_now); printf("APF: 15 kHz Docked = %d at frame %d\n", dac15_now, frame_no); }
+        if (dac15_want != dac15_now) { dac15_now = dac15_want; BR_WR(0xF1000030, dac15_now); printf("APF: 15 kHz (Docked) = %d at frame %d\n", dac15_now, frame_no); }
         if (reset_want) { reset_want = 0; BR_WR(0xF100000C, 1); ram_check_due = true; printf("APF: reset at frame %d\n", frame_no); }
         // A game loaded again from the menu, with the core kept: the menu open, APF's start again from Reset Enter, and
         // no word that the menu has closed (the worst the Pocket could do short of loading the bitstream again)
@@ -1081,7 +1081,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --state-probe FROM:STEP:TO (us: a Savestate Start at each, answered, the last word read, let go)  --dac15 F:0|1 (15 kHz Docked)  --ctype N (player 1's controller type)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --state-probe FROM:STEP:TO (us: a Savestate Start at each, answered, the last word read, let go)  --dac15 F:0|1 (15 kHz (Docked))  --ctype N (player 1's controller type)");
     exit(2);
 }
 
@@ -1647,7 +1647,7 @@ int main(int argc, char **argv) {
 #endif
 #ifdef SCANOUT_REF
     printf("scan-out with dac15 off against the reference: %u clocks differ\n", t->t_ref_diff);
-    printf("15 kHz Docked against the reference: %ld frames, %ld with lines that differ, %ld unequal pairs in the halved\n",
+    printf("15 kHz (Docked) against the reference: %ld frames, %ld with lines that differ, %ld unequal pairs in the halved\n",
            dac_frames, dac_bad_frames, dac_pairs_unequal);
     for (auto &kv : dac_kinds) printf("  %6ld  %s\n", kv.second, kv.first.c_str());
 #endif
