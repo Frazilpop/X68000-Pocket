@@ -37,19 +37,21 @@
 //
 // 15 KHZ (DOCKED) (dac15). Analogue's DAC puts out 15 kHz only and lays "Can't be displayed on DAC"
 // over a 31 kHz raster: every 512-line mode here, double-scanned or not. With dac15 on, a frame of
-// over 300 lines goes out a line for each pair, counted from VS: the first line kept in a line store
-// and blank on the bus, its HS the one that goes out; the second's DE and pixels, each the mean of
-// the two lines' (the second's HS swallowed). So a line out is two of the board's long (15.75 kHz,
-// HRL's 15.53), about 284 lines a frame, the refresh the board's: a double-scanned picture is
-// exactly as drawn, and a real 512-line one (Human68k's text, a 512-line title) keeps every line,
-// as a mean, so a stroke one line thin stays at half its level instead of going. It goes into the
-// slots a 15 kHz picture already has, so no slot of the screen's changes: 256 wide to 256 x 256
-// (slot 5), anything wider to 512 x 256 (slot 1), HRL's 384 with every third pixel latched twice,
-// 768 two pixels out of three, each the mean of a pixel and the one before it (so every pixel is in
-// one or two of them), each still 4:3. The crop to HRL's window is off with it (the box goes out,
-// as the X68000's own monitor shows it); Final Fight's stays. dac15 is taken with the slot, at VS,
-// so a frame never changes part way and the lines follow the slot word. The overlay is drawn over
-// the means, unblended. With it off every clock of the bus is as before.
+// over 300 lines goes out a line for each pair, counted from the top of the window, where the CRTC
+// starts its doubling (from VS the pairs fell across two lines of the picture, each half of one and
+// half of the next, in Bubble Bobble): the first line kept in a line store and blank on the bus, its
+// HS the one that goes out; the second's DE and pixels, each the mean of the two lines' (the second's
+// HS swallowed). So a line out is two of the board's long (15.75 kHz, HRL's 15.53), about 284 lines a
+// frame, the refresh the board's: a double-scanned picture is exactly as drawn, and a real 512-line
+// one (Human68k's text, a 512-line title) keeps every line, as a mean, so a stroke one line thin stays
+// at half its level instead of going. It goes into the slots a 15 kHz picture already has, so no slot
+// of the screen's changes: 256 wide to 256 x 256 (slot 5), anything wider to 512 x 256 (slot 1), HRL's
+// 384 with every third pixel latched twice, 768 two pixels out of three, each the mean of a pixel and
+// the one before it (so every pixel is in one or two of them), each still 4:3. The crop to HRL's
+// window is off with it (the box goes out, as the X68000's own monitor shows it); Final Fight's stays.
+// dac15 is taken with the slot, at VS, so a frame never changes part way and the lines follow the slot
+// word. The overlay is drawn over the means, unblended. With it off every clock of the bus is as
+// before.
 
 `default_nettype none
 
@@ -236,21 +238,31 @@ module pocket_scanout (
     wire       cut_black = cut | cut_now | (|cut_hist);
 
     // ------------------------------------------------------ 15 kHz (Docked)
-    // second: the line now is the second of its pair, counted from VS (the first HS after it starts line
-    // 0, a first). p3: the pixel's place in threes along the line, for the widths; dup_q: the clock after
-    // a pixel latched once more. HRL's pixels are at least two clocks apart, so the repeat never meets
-    // the next one.
+    // second: the line now is the second of its pair. The first HS after VS starts line 0, a first when
+    // ph is 0 and a second when it is 1; ph is turned at VS when the window's top line in the frame
+    // just ended was a second, as the CRTC doubles from that line. A frame with no window keeps it. p3:
+    // the pixel's place in threes along the line, for the widths; dup_q: the clock after a pixel
+    // latched once more. HRL's pixels are at least two clocks apart, so the repeat never meets the next
+    // one.
     reg        second = 1'b1, dup_q = 1'b0;
+    reg        ph = 1'b0, ph_next = 1'b0, w_top = 1'b0;   // w_top: the window's top line has come
     reg  [1:0] p3 = 2'd0;
     wire       hs_rise = m_hs & ~s_hs_d;
     always @(posedge clk40) begin
-        if (vs_rise)      second <= ~hs_rise;
+        if (vs_rise)      second <= ~hs_rise ^ ph_next;
         else if (hs_rise) second <= ~second;
+        if (vs_rise) begin
+            ph    <= ph_next;
+            w_top <= 1'b0;
+        end else if (new_pix && de_w && !w_top) begin
+            ph_next <= ph ^ second;
+            w_top   <= 1'b1;
+        end
         if (new_pix) p3 <= s_de ? ((p3 == 2'd2) ? 2'd0 : p3 + 2'd1) : 2'd0;
         dup_q <= new_pix & s_de & wide[0] & (p3 == 2'd2);
     end
     assign     hide  = half & ~second & ~own;
-    wire       hs_keep = ~half | own | vs_rise | second;  // the HS starts a line that goes out
+    wire       hs_keep = ~half | own | (vs_rise ? ~ph_next : second);  // the HS starts a pair
     wire       latch = (new_pix & ~(wide[1] & (p3 == 2'd0))) | dup_q;
 
     // The line store: the first line of a pair written at its pixels' places, read back under the

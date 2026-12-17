@@ -281,7 +281,7 @@ static int hs_n, hs_n_last;   // HS on the bus in the frame under way, and in th
 // pixel. A line a frame goes to dac.txt, and each kind of frame is printed once.
 static std::vector<uint32_t> rfb(1024 * 1024);
 static int rfx, rfy, rfw, ref_slot_word = -1, ref_slot_shown = -1;
-static long dac_frames, dac_bad_frames, dac_pairs_unequal;
+static long dac_frames, dac_bad_frames, dac_pairs_unequal, dac_blends_unequal;
 static FILE *dac_f;
 static std::map<std::string, long> dac_kinds;
 static inline void ref_line_end() {
@@ -312,7 +312,7 @@ static void dac_compare() {
     int wm = fw, hm = fy, wr = rfw, hr = rfy;
     if (!hm || !hr || !dac_f) return;
     bool half = hr == 2 * hm;
-    long bad = 0, pairs = 0; int p = 0, first_bad = -1;
+    long bad = 0, pairs = 0, blends = 0; int p = 0, first_bad = -1;
     if (half) {
         auto line_eq = [&](int k, int pp) {
             for (int x = 0; x < wm; x++) if (fb[k * 1024 + x] != dac_want(k, pp, x, wm, wr, hr)) return false;
@@ -322,15 +322,17 @@ static void dac_compare() {
         for (int k = 0; k < hm; k++) {
             if (!line_eq(k, p)) { bad++; if (first_bad < 0) first_bad = k; }
             if (memcmp(&rfb[2 * k * 1024], &rfb[(2 * k + 1) * 1024], wr * 4)) pairs++;
+            int f = 2 * k - p;                          // the two lines this one blends, if they differ: soft
+            if (f >= 0 && f + 1 < hr && memcmp(&rfb[f * 1024], &rfb[(f + 1) * 1024], wr * 4)) blends++;
         }
     } else {
         for (int k = 0; k < std::min(hm, hr); k++)
             for (int x = 0; x < wm; x++) { int sx = dac_src_x(x, wm, wr); if (sx < 0 || fb[k * 1024 + x] != rfb[k * 1024 + sx]) { bad++; if (first_bad < 0) first_bad = k; break; } }
         bad += std::abs(hm - hr);
     }
-    dac_frames++; if (bad) dac_bad_frames++; dac_pairs_unequal += pairs;
-    fprintf(dac_f, "%d ref %dx%d slot %d, out %dx%d slot %d, %d HS%s p %d: %ld lines differ (first %d), %ld pairs unequal\n",
-            frame_no + 1, wr, hr, ref_slot_shown, wm, hm, slot_shown, hs_n, half ? " halved" : "", p, bad, first_bad, pairs);
+    dac_frames++; if (bad) dac_bad_frames++; dac_pairs_unequal += pairs; dac_blends_unequal += blends;
+    fprintf(dac_f, "%d ref %dx%d slot %d, out %dx%d slot %d, %d HS%s p %d: %ld lines differ (first %d), %ld pairs unequal, %ld lines out of two unequal\n",
+            frame_no + 1, wr, hr, ref_slot_shown, wm, hm, slot_shown, hs_n, half ? " halved" : "", p, bad, first_bad, pairs, blends);
     char k[128]; snprintf(k, sizeof k, "ref %dx%d slot %d -> %dx%d slot %d%s, %d HS, %s", wr, hr, ref_slot_shown, wm, hm, slot_shown,
                           half ? " halved" : "", hs_n, bad ? "lines differ" : "whole");
     if (!dac_kinds.count(k)) { printf("frame %d: DAC %s\n", frame_no + 1, k); fflush(stdout); }
@@ -1647,8 +1649,8 @@ int main(int argc, char **argv) {
 #endif
 #ifdef SCANOUT_REF
     printf("scan-out with dac15 off against the reference: %u clocks differ\n", t->t_ref_diff);
-    printf("15 kHz (Docked) against the reference: %ld frames, %ld with lines that differ, %ld unequal pairs in the halved\n",
-           dac_frames, dac_bad_frames, dac_pairs_unequal);
+    printf("15 kHz (Docked) against the reference: %ld frames, %ld with lines that differ, %ld unequal pairs in the halved, "
+           "%ld lines out blending two unequal\n", dac_frames, dac_bad_frames, dac_pairs_unequal, dac_blends_unequal);
     for (auto &kv : dac_kinds) printf("  %6ld  %s\n", kv.second, kv.first.c_str());
 #endif
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
