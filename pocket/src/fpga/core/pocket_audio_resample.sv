@@ -15,14 +15,19 @@
 //     sound_i2s makes from clk_74a, so each tick's sample is sent once;
 //   * at each tick, the 24 latest samples times the phase's 24 taps (tools/pocket/audio_poly.py:
 //     Kaiser-windowed sinc cut at 20 kHz, flat to 15 kHz, -28 dB at 24 and below -56 from 26),
-//     left and right together, one tap a clock: the output stands about 12 samples (187 us measured) late.
+//     left and right together, one tap a clock: the output stands about 12 samples (187 us measured) late;
+//   * then the standing level taken off, as the machine's own coupling capacitors do before its line
+//     output: a one-pole high-pass, 15 Hz at DC_K 9. A program may start ADPCM sounds one after another
+//     without stopping the chip, which keeps its level from one to the next: under Cho Ren Sha's shots it
+//     walks to -0.42 of full scale and stays there while fire is held, the music riding on it.
 //
 // The output is held between ticks, as sound_i2s wants it.
 
 `default_nettype none
 
 module pocket_audio_resample #(
-  parameter TAPS = "core/pocket_audio_poly.hex"  // read from the project folder
+  parameter TAPS = "core/pocket_audio_poly.hex", // read from the project folder
+  parameter DC_K = 9                         // the high-pass: 48,000 / (2 pi 2^DC_K) Hz
 ) (
   input  wire               clk,             // clk40, 40.0125 MHz
   input  wire signed [15:0] in_l,
@@ -76,6 +81,7 @@ module pocket_audio_resample #(
   reg  signed [15:0] x_l, x_r;
   reg  signed [17:0] c;
   reg  signed [33:0] p_l, p_r;
+  reg  signed [15:0] d_l = 16'sd0, d_r = 16'sd0;
   reg  signed [39:0] s_l = 40'sd0, s_r = 40'sd0;
 
   wire signed [39:0] r_l = s_l + 40'sd65536;  // rounded at 2^17
@@ -115,8 +121,26 @@ module pocket_audio_resample #(
     e3 <= e2;
 
     if (e3) begin
-      out_l <= (q_l > 23'sd32767) ? 16'sd32767 : (q_l < -23'sd32768) ? -16'sd32768 : q_l[15:0];
-      out_r <= (q_r > 23'sd32767) ? 16'sd32767 : (q_r < -23'sd32768) ? -16'sd32768 : q_r[15:0];
+      d_l <= (q_l > 23'sd32767) ? 16'sd32767 : (q_l < -23'sd32768) ? -16'sd32768 : q_l[15:0];
+      d_r <= (q_r > 23'sd32767) ? 16'sd32767 : (q_r < -23'sd32768) ? -16'sd32768 : q_r[15:0];
+    end
+  end
+
+  // ------------------------------------------------------------ the standing level
+  // lv is its average with DC_K bits of fraction: it never leaves the samples' own 16-bit range, and stands
+  // still once its whole part is the sample. The difference can be a bit wider, so it is limited.
+  reg                e4 = 1'b0;
+  reg  signed [15+DC_K:0] lv_l = '0, lv_r = '0;
+  wire signed [16:0] h_l = d_l - $signed(lv_l[15+DC_K:DC_K]);
+  wire signed [16:0] h_r = d_r - $signed(lv_r[15+DC_K:DC_K]);
+
+  always @(posedge clk) begin
+    e4 <= e3;
+    if (e4) begin
+      lv_l  <= lv_l + h_l;
+      lv_r  <= lv_r + h_r;
+      out_l <= (h_l[16] != h_l[15]) ? {h_l[16], {15{~h_l[16]}}} : h_l[15:0];
+      out_r <= (h_r[16] != h_r[15]) ? {h_r[16], {15{~h_r[16]}}} : h_r[15:0];
     end
   end
 
