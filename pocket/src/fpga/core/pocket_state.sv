@@ -69,10 +69,17 @@ module pocket_state (
     input  wire        f_abort,
 
     output wire        abort_rst,           // clk: a short file: the machine reset (2 ms)
-    output reg  [15:0] dbg_rd_gap = 16'hFFFF, // clk: the shortest gap between two reads of the save, clocks
-    output reg  [15:0] dbg_wr_gap = 16'hFFFF, // and between two writes of a load
+    output reg  [15:0] dbg_rd_gap,          // clk: the shortest gap between two reads of the save, clocks
+    output reg  [15:0] dbg_wr_gap,          // and between two writes of a load
     output reg  [15:0] dbg_late = 0         // reads that came before the pair asked last was answered
 );
+
+// Quartus ignores a start value given in the port list, with no warning (seen on the hardware: both read
+// 0000): one that isn't 0 goes here
+initial begin
+    dbg_rd_gap = 16'hFFFF;
+    dbg_wr_gap = 16'hFFFF;
+end
 
 localparam [27:0] CLK_2S = 28'd80000000;
 localparam [27:0] CLK_5S = 28'd200000000;

@@ -156,7 +156,11 @@ module pocket_diag (
     wire [2:0]  ctr      = {col, row_k};                      // counter index j
     wire [3:0]  ch       = xr[6:3];                           // character 0..9
     wire [2:0]  ccol     = xr[2:0];
-    wire [31:0] val      = cnt[32*ctr +: 32];
+    // The counter's word is held a clock behind ctr, which changes nothing drawn: ctr moves only in a blank or
+    // at x 160, and a row's first two characters (the index, a space) don't use it. Without the register
+    // the way from the counters through the font to the pixel is the longest in the 40 MHz domain.
+    reg  [31:0] val = 32'd0;
+    always @(posedge clk) val <= cnt[32*ctr +: 32];
     wire [2:0]  nib      = 3'd7 - (ch[2:0] - 3'd2);           // digit ch-2, MS first
     wire [3:0]  digit    = (ch == 4'd0) ? {1'b0, ctr} : val[4*nib +: 4];
     wire        blank_ch = (ch == 4'd1);

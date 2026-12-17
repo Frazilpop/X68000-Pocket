@@ -21,8 +21,9 @@ module pocket_sync_bus #(
 )(
     input  wire          clk,
     input  wire [W-1:0]  d,          // from another clock domain
-    output logic [W-1:0] q = INIT
+    output logic [W-1:0] q
 );
+    initial q = INIT;               // in the port list, Quartus ignores it
     (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
     logic [W-1:0] s1 = INIT;
     logic [W-1:0] s2 = INIT, s3 = INIT;

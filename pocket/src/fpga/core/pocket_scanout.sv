@@ -68,7 +68,10 @@ module pocket_scanout (
     input  wire         black,          // the picture black, the syncs running
     input  wire         cut,            // a save state under way: the board's raster stops, or starts again
                                         // where the file has it
-    input  wire         own_raster,     // the boot ROM not in yet: no syncs from the board, black
+    input  wire         own_raster,     // the boot ROM not in yet: no syncs from the board, black. The
+                                        // scan-out goes to its own raster by itself too, once the board has
+                                        // given no whole frame for a second: a machine that never started, or
+                                        // has switched itself off, still shows the overlay
     input  wire         diag_on,
     input  wire         bars,
     input  wire [1:0]   msg,            // a message in the middle (pocket_diag lists them)
@@ -118,8 +121,24 @@ module pocket_scanout (
     reg        own = 1'b1, own_q = 1'b1;
     reg  [2:0] o_div = 3'd0;
     reg  [8:0] o_x = 9'd0, o_y = 9'd0;
+    // The board's frames, whether they go out or not: a VS with 127 lines or more before it. (A CRTC nobody
+    // has programmed pulses its VS too, at 593 Hz, with no line between.)
+    reg        s_vs_q = 1'b0, s_hs_q = 1'b0, dead = 1'b0;
+    reg  [6:0] lines = 7'd0;
+    reg [25:0] dead_t = 26'd0;                      // clocks since the last
     always @(posedge clk40) begin
-        own_q <= own_raster;
+        s_vs_q <= s_vs;
+        s_hs_q <= s_hs;
+        if (s_vs & ~s_vs_q) lines <= 7'd0;
+        else if (s_hs & ~s_hs_q & ~(&lines)) lines <= lines + 7'd1;
+        if (own_raster | cut | (s_vs & ~s_vs_q & (&lines))) begin
+            dead_t <= 26'd0;
+            dead   <= 1'b0;
+        end else if (dead_t == 26'd40000000) dead <= 1'b1;
+        else dead_t <= dead_t + 26'd1;
+    end
+    always @(posedge clk40) begin
+        own_q <= own_raster | dead;
         own   <= own_q;
         o_div <= o_div + 3'd1;
         if (o_div == 3'd0) begin

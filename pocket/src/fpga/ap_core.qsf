@@ -301,7 +301,7 @@ set_global_assignment -name STRATIXV_CONFIGURATION_SCHEME "PASSIVE SERIAL"
 set_global_assignment -name CRC_ERROR_OPEN_DRAIN ON
 set_global_assignment -name ACTIVE_SERIAL_CLOCK FREQ_100MHZ
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
-set_global_assignment -name SEED 2
+set_global_assignment -name SEED 1
 
 # Assembler Assignments
 # =====================
@@ -758,6 +758,15 @@ set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to dram_we_n
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to dram_dq[*]
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to dram_dq[*]
 set_instance_assignment -name FAST_INPUT_REGISTER ON -to dram_dq[*]
+
+# ---- synchronisers: flip-flops, never a RAM
+# Left to itself the synthesis packs three registers in a row into a block RAM with whatever other delay
+# of the same length the clock has: every synch_3 without a use of its middle stages went into two of
+# them, the bridge's byte strobe, the reset and the card's handshakes among them. A RAM's input register
+# is no synchroniser's first stage, and the fitter can't see the chain to keep it close.
+set_instance_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF -to * -entity synch_3
+set_instance_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF -to * -entity pocket_sync_bus
+set_instance_assignment -name SYNCHRONIZER_IDENTIFICATION "FORCED IF ASYNCHRONOUS" -to * -entity synch_3
 
 set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top
 

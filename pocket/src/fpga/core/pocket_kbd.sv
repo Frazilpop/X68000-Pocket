@@ -30,8 +30,8 @@ module pocket_kbd #(
     input  wire [N-1:0] keys,            // {N, Y, 2, 1, ESC, RETURN, SPACE, F2, F1} held
     input  wire       host_clk,
     input  wire       host_dat,
-    output reg        dev_clk = 1'b1,
-    output reg        dev_dat = 1'b1,
+    output reg        dev_clk,
+    output reg        dev_dat,
     output reg        ready = 1'b0,      // the controller has set the keyboard up
     // a save state's chain while frozen (rtl/state/x68k_state.sv, the parts' ports): the keys as sent
     // and ready, 10 bits from ss_si to ss_so, taken only at rest (idle: nothing to send or under way,
@@ -44,6 +44,8 @@ module pocket_kbd #(
     output wire       idle,
     input  wire       crst
 );
+    initial begin dev_clk = 1'b1; dev_dat = 1'b1; end   // in the port list, Quartus ignores it
+
     localparam [2:0] S_IDLE = 3'd0, S_SEND = 3'd1, S_RTS = 3'd2, S_RECV = 3'd3, S_WAIT = 3'd4;
 
     reg  [2:0]  st = S_IDLE;

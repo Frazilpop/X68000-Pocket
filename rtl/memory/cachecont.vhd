@@ -214,6 +214,12 @@ signal	bcreadno	:integer range 0 to brblocks-1;
 signal	bcread		:std_logic;
 signal	bcnext		:integer range 0 to brblocks-1;
 signal	bcget		:std_logic;
+-- the LRU's use of a line (below)
+signal	lru_rd		:std_logic;
+signal	lru_no		:integer range 0 to brblocks-1;
+signal	lru_rd_s,lru_rd_d	:std_logic;
+signal	lru_no_s,lru_no_d	:integer range 0 to brblocks-1;
+signal	lru_use		:std_logic;
 signal	rmw_rdat	:std_logic_vector(15 downto 0);
 
 signal	sb_cpy,lsb_cpy	:std_logic;
@@ -592,9 +598,39 @@ begin
 		end loop;
 	end process;
 
+	-- A read that hits marks its line as the last used. The hit is worked out from the CPU's address,
+	-- which settles well after the next rclk, and the order of the lines is a state machine on rclk: it
+	-- took whatever had arrived, and the fitter, moving its registers through that logic, kept the 24
+	-- bits in some 340 registers, which a late bit can leave disagreeing about which line is which. So
+	-- the hit is taken on sys_ce, as the acknowledge is (b_ack_q), and crosses to rclk register to
+	-- register (the .sdc times it at one clock), each hit counted once.
+	process(sclk,rstn)begin
+		if(rstn='0')then
+			lru_rd<='0';
+			lru_no<=0;
+		elsif rising_edge(sclk) then
+			if (sys_ce = '1') then
+				lru_rd<=bcread;
+				lru_no<=bcreadno;
+			end if;
+		end if;
+	end process;
+	process(rclk,rstn)begin
+		if(rstn='0')then
+			lru_rd_s<='0'; lru_rd_d<='0';
+			lru_no_s<=0; lru_no_d<=0;
+		elsif rising_edge(rclk) then
+			if (ram_ce = '1') then
+				lru_rd_s<=lru_rd; lru_rd_d<=lru_rd_s;
+				lru_no_s<=lru_no; lru_no_d<=lru_no_s;
+			end if;
+		end if;
+	end process;
+	lru_use<='1' when lru_rd_s='1' and (lru_rd_d='0' or lru_no_s/=lru_no_d) else '0';
+
 	csel:cachesel generic map(brblocks) port map(
-		useno	=>bcreadno,
-		used	=>bcread,
+		useno	=>lru_no_s,
+		used	=>lru_use,
 		
 		nextno	=>bcnext,
 		currno	=>brcache_sel,

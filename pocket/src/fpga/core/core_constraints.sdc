@@ -59,6 +59,11 @@ set_multicycle_path -hold -start 0  -from [get_keepers "${spr_buf}|*"] -to $clk4
 set_multicycle_path -setup -start 1 -from [get_keepers {*|u_scanout|h_*}] -to [get_keepers {*|u_scanout|s_*}]
 set_multicycle_path -hold -start 0  -from [get_keepers {*|u_scanout|h_*}] -to [get_keepers {*|u_scanout|s_*}]
 
+# The line a read of the cache hit, into the order its lines were last used in: a state machine on clk80,
+# which must have it whole.
+set_multicycle_path -setup -end 1 -from [get_keepers {*|cachecont:CACHEC|lru_rd* *|cachecont:CACHEC|lru_no*}] -to [get_keepers {*|cachecont:CACHEC|lru_* *|cachesel:csel|*}]
+set_multicycle_path -hold -end 0  -from [get_keepers {*|cachecont:CACHEC|lru_rd* *|cachecont:CACHEC|lru_no*}] -to [get_keepers {*|cachecont:CACHEC|lru_* *|cachesel:csel|*}]
+
 # ---------------------------------------------------- the machine's own exceptions
 #
 # Upstream's, re-rooted. The DMA and the 68000 work on enables, a step in four clocks at the least.

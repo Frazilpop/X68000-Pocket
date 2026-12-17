@@ -645,6 +645,7 @@ signal	sh_ram_q_b			:std_logic_vector(7 downto 0);
 signal	inj_busy		:std_logic := '0';
 signal	mclr_req		:std_logic;
 signal	mclr_busy		:std_logic;
+signal	mclr_busy_q		:std_logic := '1';	-- on sysclk: the reset below goes to all of it at once
 signal	inj_state		:std_logic := '0';
 signal	inj_cnt			:std_logic_vector(11 downto 0) := (others=>'0');
 signal	inj_wren		:std_logic := '0';
@@ -3016,7 +3017,12 @@ begin
 	dem_rstn<=plllock and pwr_rstn;
 	-- main RAM filled with zeros while the machine is in reset, the 68000 held until the fill ends
 	mclr_req<=not (plllock and rstn and pwr_rstn);
-	cpu_rstn<=plllock and rstn and pwr_rstn and ldr_done and dem_initdone and (not inj_busy) and (not mclr_busy);
+	cpu_rstn<=plllock and rstn and pwr_rstn and ldr_done and dem_initdone and (not inj_busy) and (not mclr_busy_q);
+	process(sysclk)begin
+		if rising_edge(sysclk) then
+			mclr_busy_q<=mclr_busy;
+		end if;
+	end process;
 	srstn<=cpu_rstn and (mpu_reset_n or ss_own) and not ss_mrst;
 	ss_mready<=cpu_rstn;
 	vid_rstn<=plllock and pwr_rstn and ram_inidone;
