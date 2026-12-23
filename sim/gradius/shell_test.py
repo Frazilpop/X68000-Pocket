@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What only the shell does, through the real core_top in the simulation, each with its own short run:
 the save slot both ways, a missing save, the menu's pause, Reset, a disk going into a drive, a program's write
-reaching the file, a drive changed under the menu, the boot disk found by HUMAN.SYS (Cotton's with it), a game with no disk, a raw XDF, a disk going back into a drive the program ejected, the set's next file
+reaching the file, one that starts in a block the drive already holds, a drive changed under the menu, the boot disk found by HUMAN.SYS (Cotton's with it), a game with no disk, a raw XDF, a disk going back into a drive the program ejected, the set's next file
 going in by itself (the motor off, or left on 5 s, or between a program's ejects), the game loaded again with the core kept, a card command the Pocket drops, the keyboard's F1 and rapid shot, and the screen before the boot ROM is in (black, the
 overlay's bars, or BOOT ROM NOT FOUND).
 
@@ -201,6 +201,56 @@ def t_write():
     check(by[F(119)] & 0x1800 == 0x1800, f'both drives hold a disk before the menu: flags {by[F(119)]:04x}')
     check(by[F(128)] & 0x1000, f'drive 1 still holds its disk with the menu open after the change: flags {by[F(128)]:04x}')
     check(not by[F(135)] & 0x1000 and by[F(135)] & 0x0800, f'and is empty once it has closed, drive 0 untouched: flags {by[F(135)]:04x}')
+
+def write2_disk(path):
+    """A disk whose boot sector writes two sectors one after the other (C 75 H 0, R 1 then R 2), then reads R 5 and
+    writes R 6, each an IOCS call of its own. The DIM's header puts a sector's first 256 bytes in the 512-byte block
+    that holds the sector before's last, so R 2 and R 6 both start in the block the drive's buffer already has, clean:
+    after R 1's write-out and after R 5's read. The track holds a pattern of its own, so what must stay shows too."""
+    hdr = bytearray(256)
+    hdr[1:0x9B] = b'\x01' * 154
+    hdr[0xAB:0xB8] = b'DIFC HEADER  '
+    hdr[0xFE] = 0x16
+    boot = bytearray((i * 7 + (i >> 8)) & 255 for i in range(1024))
+    boot[0:2] = bytes.fromhex('601e')                                   # bra.s $2020
+    def io(call, r, buf):
+        return (f'70{call:02x}'                # moveq  #call,d0        $45 _B_WRITE, $46 _B_READ
+                '323c9070'                     # move.w #$9070,d1       2HD, drive 0
+                f'243c034b00{r:02x}'           # move.l #$034B00rr,d2   1024 bytes a sector, C 75 H 0 R r
+                '263c00000400'                 # move.l #$400,d3
+                f'43f9{buf:08x}'               # lea    buf,a1
+                '4e4f')                        # trap   #15
+    code = bytes.fromhex(io(0x45, 1, 0x2000) + io(0x45, 2, 0x2000) + io(0x46, 5, 0x3000) + io(0x45, 6, 0x2000) + '60fe')
+    boot[0x20:0x20 + len(code)] = code
+    body = boots(bytearray(154 * 8 * 1024))
+    body[:1024] = boot
+    track = 75 * 2 * 8 * 1024
+    body[track:track + 8192] = bytes((i * 13 + (i >> 8) * 5 + 0x55) & 255 for i in range(8192))
+    open(path, 'wb').write(hdr + body)
+    return bytes(hdr + body)
+
+def t_write2():
+    print('write2: a write that starts in a block the drive already holds, after a write and after a read, reaches the file whole')
+    path = os.path.join(OUT, 'w2test.dim')
+    disk = write2_disk(path)
+    out, frames, j, log = run('write2', '--frames', F(210), '--disk', 1, path)
+    apf = open(out + '/apf.log').read().splitlines()
+    wr = sorted(int(l.split()[5]) for l in apf if l.split()[1] == '0184')
+    track = 256 + 75 * 2 * 8 * 1024
+    want = bytearray(disk)
+    blocks = []
+    for r in (1, 2, 6):
+        o = track + (r - 1) * 1024
+        want[o:o + 1024] = disk[256:256 + 1024]
+        blocks += range(o - o % 512, o + 1024, 512)
+    back = open(out + '/disk_1.dim', 'rb').read()
+    for r, how in ((1, 'the first written'), (2, 'written straight after it'), (6, 'written after a read of the one before')):
+        o = track + (r - 1) * 1024
+        bad = [i for i in range(1024) if back[o + i] != want[o + i]]
+        check(not bad, f'sector {r}, {how}, holds the boot sector' + (f': {len(bad)} bytes wrong, the first at {bad[0]}' if bad else ''))
+    check(back == want, 'and nothing else changed')
+    check(wr == sorted(blocks), f'each write\'s three blocks written once: {wr}')
+    check(j['cmds_failed'] == 0, 'no command came back with an error')
 
 def swap_disk(path, motor=False):
     """A disk whose boot sector does what sf2ce does at its "set disk 2": reads drive 1 (IOCS _B_READ, C 0 H 0 R 1),
@@ -577,7 +627,7 @@ def t_xdf():
     check(len(same) > 60, f'the DIM\'s pictures ({len(same)} of {F(220) - F(100)} frames alike)')
     check(j['cmds_failed'] == 0, 'no command came back with an error')
 
-TESTS = {'boot': t_boot, 'watchdog': t_watchdog, 'save': t_save, 'nosave': t_nosave, 'pause': t_pause, 'reset': t_reset, 'mount': t_mount, 'write': t_write, 'swap': t_swap,
+TESTS = {'boot': t_boot, 'watchdog': t_watchdog, 'save': t_save, 'nosave': t_nosave, 'pause': t_pause, 'reset': t_reset, 'mount': t_mount, 'write': t_write, 'write2': t_write2, 'swap': t_swap,
          'autoswap': t_autoswap, 'autoswap_on': t_autoswap_on, 'autoswap_eject': t_autoswap_eject, 'autoswap_wrap': t_autoswap_wrap, 'reload': t_reload, 'keys': t_keys,
          'bootdisk': t_bootdisk, 'cotton': t_cotton, 'nodisk': t_nodisk, 'xdf': t_xdf}
 if __name__ == '__main__':

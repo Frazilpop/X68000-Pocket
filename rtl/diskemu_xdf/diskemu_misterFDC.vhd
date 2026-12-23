@@ -768,6 +768,7 @@ begin
 						fdc_punit<=fdc_cunit;
 						if(fdc_lba=cur_flba and fdc_cunit=fdc_lunit)then
 							fdcbufwr<='1';
+							wrote:='1';	-- the block may be held clean: left by a read, or by the write before, which ended in a sync
 							fdcdone<='1';
 						else
 							if(wrote='1')then

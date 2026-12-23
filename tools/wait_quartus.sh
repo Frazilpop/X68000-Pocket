@@ -7,6 +7,7 @@
 #
 #   tools/wait_quartus.sh           wait until none is running, then return
 #   tools/wait_quartus.sh --check   say what is running; exit 1 if anything is
+#   QUARTUS_BESIDE=2 ...            go on beside up to that many (default 0): 12 GB holds three compiles
 #
 # A compile is a running container from a Quartus image (pocket/build.sh's
 # raetro/quartus). With Colima or Docker down nothing can be compiling.
@@ -27,13 +28,15 @@ if [ "${1:-}" = "--check" ]; then
     exit 1
 fi
 
-[ -z "$now" ] && exit 0
+count() { [ -z "$now" ] && echo 0 || printf '%s\n' "$now" | wc -l | tr -d ' '; }
+max=${QUARTUS_BESIDE:-0}
+[ "$(count)" -le "$max" ] && exit 0
 start=$(date +%s)
-while [ -n "$now" ]; do
-    n=$(printf '%s\n' "$now" | wc -l | tr -d ' ')
+while [ "$(count)" -gt "$max" ]; do
+    n=$(count)
     since=$(printf '%s\n' "$now" | head -1 | cut -f2)
     echo "waiting for $n Quartus compile(s) (started $since), $(( ($(date +%s) - start) / 60 )) min so far"
-    sleep 30
+    sleep ${QUARTUS_POLL:-30}
     now=$(running)
 done
-echo "no Quartus compile running after $(( ($(date +%s) - start) / 60 )) min; going on"
+echo "$(count) Quartus compile(s) running after $(( ($(date +%s) - start) / 60 )) min; going on"
