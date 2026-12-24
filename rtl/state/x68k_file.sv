@@ -6,8 +6,8 @@
 //
 //   W 0000-001F  the header: "X68S", version 2, 0, the file's size, main RAM's size, the FM chip's
 //                timing generator (phi1's phase and its cycle counter, 7 bits), the seven disk
-//                slots' sizes from the data table (a long each), the sum of File 1's first 1 KB (0
-//                for now), the core's version, 0
+//                slots' sizes from the data table (a long each), the game's identity (W 22, a sum of
+//                File 1's folder and name: pocket_disk), 0
 //   W 0040-00FF  x68k_state's words 0-191: the 68000, the chain
 //   W 0100-011F  its words 256-287: the DMAC's store
 //   W 0200-02FF  its words 288-543: the floppy's sector buffer
@@ -33,12 +33,19 @@
 // writes them (the slots below), and written again on a load through the bus with the machine
 // running, the parts whose state is chained held or overwritten after.
 //
-// A LOAD. The header's first 22 words checked as they come (the magic, the version, the sizes, the
-// disks against the data table); if they fit, the machine is taken (x68k_state's load: frozen, the
+// WHOSE FILE. The disks' sizes tell few games apart (most are one disk of the same size), so the header
+// carries the game's identity as well, and a file with another's is refused with the rest of the header. On
+// a wake the file comes before the Pocket has been asked File 1's name, which is known only once the boot
+// ROM is in: there it's checked then, before the machine is let run, and another game's file starts the
+// machine again. SRAM goes to the player's .sav, so its words wait in spare SDRAM until that check. A file
+// with no identity (0: made where the Pocket gave no name) is taken on the sizes alone.
+//
+// A LOAD. The header's first 24 words checked as they come (the magic, the version, the sizes, the
+// disks against the data table, the identity); if they fit, the machine is taken (x68k_state's load: frozen, the
 // CPU in its reset), a main RAM clear under way is given up, pocket_disk drops a sector it is
 // fetching, and each word goes to its place as it comes. At Savestate Load, with the file whole,
 // the blocks left out are filled with zeros and the load is answered; then, once the machine is
-// out of its own reset (at a launch, the boot ROM still loading), it is let run for the replay: its
+// out of its own reset (at a launch, the boot ROM still loading), SRAM is written and it is let run for the replay: its
 // reset for 100 us (every register back to its reset value), the shadow written back, the scan-out
 // left to settle into the CRTC's mode; then frozen again, and x68k_state's go puts the chain and the
 // ports' words back and lets the CPU go.
@@ -84,6 +91,8 @@ module x68k_file (
     output wire         f_idle,             // nothing under way: a save may be asked
 
     input  wire [146:0] dsize,              // the seven disk slots' sizes from the data table, 21 bits each
+    input  wire [15:0]  gid,                // the game's identity, once gid_ok; 0 if the Pocket gave no name
+    input  wire         gid_ok,
 
     // ---- x68k_state
     output reg          e_save,
@@ -410,7 +419,7 @@ module x68k_file (
     localparam [4:0] S_CLR = 5'd0, S_IDLE = 5'd1, S_REF = 5'd2,
                      S_SV_FRZ = 5'd3, S_SV_RAM = 5'd4, S_SV_PASS = 5'd5, S_SV_TAIL = 5'd6, S_SV_RDY = 5'd7,
                      S_SV_GO = 5'd8, S_LD_DATA = 5'd9, S_LD_ZERO = 5'd10, S_LD_WAIT = 5'd11,
-                     S_LD_RST = 5'd12, S_LD_RP = 5'd13, S_LD_SET = 5'd14, S_LD_GO = 5'd15;
+                     S_LD_RST = 5'd12, S_LD_RP = 5'd13, S_LD_SET = 5'd14, S_LD_GO = 5'd15, S_LD_SR = 5'd16;
     reg  [4:0]  st = S_CLR;
     reg  [2:0]  sub;
     reg  [27:0] tmr;
@@ -434,6 +443,8 @@ module x68k_file (
     reg  [31:0] lp_d;
     wire [15:0] lw = lp_h ? lp_d[15:0] : lp_d[31:16];
     reg  [22:0] l_w, l_end;
+    reg  [15:0] l_id;                    // the file's identity
+    wire        l_idok = l_id == 16'd0 || l_id == gid;
     reg  [14:0] l_n, l_need;
     reg         l_res;
     reg         l_rs = 1'b0;             // a new file's first pair came over a load under way: start again
@@ -504,7 +515,7 @@ module x68k_file (
             if (a_c != 5'd31) a_c <= a_c + 5'd1;
             case (a_k)
             AK_ZERO: begin a_q <= 16'd0; a_dn <= 1'b1; a_bsy <= 1'b0; end
-            AK_HDR:  begin a_q <= hdr_w(a_ad[4:0], h_size, h_mb, h_ph, dsize); a_dn <= 1'b1; a_bsy <= 1'b0; end
+            AK_HDR:  begin a_q <= (a_ad[4:0] == 5'd22) ? gid : hdr_w(a_ad[4:0], h_size, h_mb, h_ph, dsize); a_dn <= 1'b1; a_bsy <= 1'b0; end
             AK_ENG: begin
                 // x68k_state's words: a read answers four clocks on
                 if (a_c == 5'd0) begin e_addr <= a_ad[9:0]; e_di <= a_wd; e_rd <= !a_we; e_wr <= a_we; end
@@ -640,10 +651,11 @@ module x68k_file (
                 if (l_w == 23'd5) begin l_end[14:0] <= lw[15:1]; l_hok <= l_hok && lw[9:0] == 10'd0; end
                 if (l_w == 23'd6) begin h_mb <= lw[7:4]; l_hok <= l_hok && lw[15:8] == 8'd0 && lw[3:0] == 4'd0 && lw[7:4] <= 4'd12; end
                 if (l_w == 23'd7) begin l_ph <= lw[6:0]; l_hok <= l_hok && lw[15:7] == 9'd0; end
+                if (l_w == 23'd22) l_id <= lw;
                 l_w <= l_w + 23'd1;
                 if (lp_h) lp_v <= 1'b0; else lp_h <= 1'b1;
-                if (l_w == 23'd21) begin
-                    if (l_hok && lw == hdr_w(5'd21, 24'd0, 4'd0, 7'd0, dsize) && !l_bad && l_end >= 23'h4400 && h_mb != 4'd0) begin
+                if (l_w == 23'd23) begin
+                    if (l_hok && (l_idok || !gid_ok) && !l_bad && l_end >= 23'h4400 && h_mb != 4'd0) begin
                         // it fits: the machine taken
                         matched <= 1'b1; ram_mb <= h_mb;
                         e_load <= 1'b1; ld_drop <= 1'b1; ld_mclr_stop <= 1'b1;
@@ -882,7 +894,8 @@ module x68k_file (
                 end
                 else begin
                     // W l_w to its place; the header's and the zeros' to none
-                    if (l_w < 23'h4400) begin a_k <= fixmap(l_w) >> 24; a_ad <= mad(fixmap(l_w)); end
+                    if (l_w[22:13] == 10'd1) begin a_k <= AK_MEM; a_ad <= {1'b0, 23'h680000 + {10'd0, l_w[12:0]}}; end   // SRAM's wait
+                    else if (l_w < 23'h4400) begin a_k <= fixmap(l_w) >> 24; a_ad <= mad(fixmap(l_w)); end
                     else begin
                         a_k <= blkmap(l_n, l_w[8:0], nblk) >> 24;
                         a_ad <= isv(l_n) ? {1'b0, stg(l_n, l_w[8:0])} : mad(blkmap(l_n, l_w[8:0], nblk));
@@ -980,9 +993,33 @@ module x68k_file (
 
         S_LD_WAIT:
             // the machine out of its own reset (at a launch the boot ROM is still to come)
-            if (m_ready && e_status == 2'd2) begin
-                ld_run <= 1'b1; ld_mrst <= 1'b1; ld_hold <= 1'b1; ld_crst <= 1'b1; tmr <= 28'd0;
-                st <= S_LD_RST;
+            if (m_ready && e_status == 2'd2 && gid_ok) begin
+                if (l_idok) begin pn <= 15'd0; po <= 9'd0; sub <= 3'd0; st <= S_LD_SR; end
+                else begin
+                    // a wake sent another game's file: its machine is in, so this one's starts again
+                    f_abort <= 1'b1; matched <= 1'b0; dbg_end <= END_REF; st <= S_IDLE;
+                end
+            end
+
+        S_LD_SR:
+            // SRAM's 8K words from the spare SDRAM they waited in
+            if (sub == 3'd0) begin
+                if (!m_mem) begin
+                    if (m_free) begin m_mem <= 1'b1; m_a <= 23'h680000 + {10'd0, pn[3:0], po}; m_rd <= 1'b1; m_wr <= 2'b00; end
+                end
+                else if (m_ack) begin pq <= m_q; m_rd <= 1'b0; m_mem <= 1'b0; sub <= 3'd1; end
+            end
+            else if (sub == 3'd1) begin
+                a_k <= AK_BUS; a_ad <= 24'hED0000 + {10'd0, pn[3:0], po, 1'b0};
+                a_we <= 1'b1; a_reg <= 1'b0; a_ln <= 2'b11; a_wd <= pq; a_go <= 1'b1; sub <= 3'd2;
+            end
+            else if (a_dn) begin
+                sub <= 3'd0;
+                {pn[3:0], po} <= {pn[3:0], po} + 13'd1;
+                if ({pn[3:0], po} == 13'h1FFF) begin
+                    ld_run <= 1'b1; ld_mrst <= 1'b1; ld_hold <= 1'b1; ld_crst <= 1'b1; tmr <= 28'd0;
+                    st <= S_LD_RST;
+                end
             end
 
         S_LD_RST: begin

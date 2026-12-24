@@ -189,7 +189,8 @@ localparam  [3:0]   TARG_ST_WAITRESULT_DSO  = 'd15;
 // was never finished: a black screen for good. So a command APF hasn't taken up ('cm' still in the
 // mailbox) after WD_PICKUP, or hasn't finished ('bu') after WD_BUSY, is asked again: the mailbox is
 // cleared for WD_GAP, then the same command is written to it. And 0x0140, Ready to Run, is waited
-// on for WD_PICKUP at most once a data slot command is queued behind it. The longest read seen on the
+// on for WD_PICKUP at most once a data slot command is queued behind it. The file's name, 0x0190, is asked
+// four times at most: a Pocket that doesn't know the command must not hold the game up for good. The longest read seen on the
 // card took 259 ms.
 `ifdef SIM_PORT
 localparam  [27:0]  WD_PICKUP   = 28'd742500;       // 10 ms: the harness's card takes about 1 ms
@@ -202,6 +203,7 @@ localparam  [27:0]  WD_GAP      = 28'd742500;       // 10 ms
 `endif
     reg     [27:0]  wd_t;
     reg     [15:0]  wd_cmd;
+    reg     [1:0]   wd_name;        // 0x0190's tries
     wire            wd_cm = target_0[31:16] == 16'h636D;
     wire            wd_bu = target_0[31:16] == 16'h6275;
     assign target_wd_state = {tstate == TARG_ST_WAITRESULT_RTR, tstate == TARG_ST_WAITRESULT_DSO || tstate == TARG_ST_REISSUE,
@@ -542,6 +544,7 @@ always @(posedge clk) begin
             target_dataslot_getfile_queue <= 0;
             target_0[15:0] <= 16'h0190;
             wd_cmd <= 16'h0190;
+            wd_name <= 0;
             
             target_20 <= target_dataslot_id;
             target_24 <= target_buffer_resp_struct; // pointer to the bram that will hold the response struct
@@ -597,7 +600,14 @@ always @(posedge clk) begin
             if(~&target_wd_count) target_wd_count <= target_wd_count + 1'd1;
             target_dataslot_ack <= 0;
             wd_t <= 0;
-            tstate <= TARG_ST_REISSUE;
+            wd_name <= wd_name + 1'd1;
+            if(wd_cmd == 16'h0190 && &wd_name) begin
+                target_0 <= 32'h0;
+                target_dataslot_err <= 3'd1;
+                target_dataslot_done <= 1;
+                tstate <= TARG_ST_IDLE;
+            end else
+                tstate <= TARG_ST_REISSUE;
         end
     end
     TARG_ST_WAITRESULT_RTR: begin

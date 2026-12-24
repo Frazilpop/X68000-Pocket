@@ -73,6 +73,8 @@ static struct {
     int bridge_clocks = 30;
     int apf_ignore = 0, apf_hang = 0;   // the first N card commands after each start: left in the mailbox, or 'bu' and never 'ok'
     bool apf_no_rtr = false;       // 0x0140 never answered
+    std::string game_path;         // --game-path P: File 1's name as 0x0190 gives it (else /Assets/x68000/common/ and the file's
+                                   //   folder and name); "err" the slot not defined, "none" the command never taken up
     double stop_seconds = 0;
     bool audio = false;
     uint32_t rtc_date = 0x20261105, rtc_time = 0x00120000;   // what APF tells the core, BCD
@@ -466,10 +468,10 @@ static bool shutting_down, shut_done;
 // and FIFO peak, counter 7's watchdog asks
 static void print_ss_overlay(const char *when) {
     auto *r = t->rootp;
-    printf("overlay %s: read gap %04x, end %x, file state %x; write gap %04x, FIFO peak %03x; watchdog asks %02x\n", when,
+    printf("overlay %s: read gap %04x, end %x, file state %x; write gap %04x, FIFO peak %03x; watchdog asks %02x; the game %04x\n", when,
            (unsigned)r->sim_port__DOT__u_core__DOT__st_rd_gap, (unsigned)r->sim_port__DOT__u_core__DOT__st_dbg_end,
            (unsigned)(r->sim_port__DOT__u_core__DOT__st_dbg_state & 15), (unsigned)r->sim_port__DOT__u_core__DOT__st_wr_gap,
-           (unsigned)r->sim_port__DOT__u_core__DOT__st_dbg_fmax, (unsigned)r->sim_port__DOT__u_core__DOT__target_wd_count);
+           (unsigned)r->sim_port__DOT__u_core__DOT__st_dbg_fmax, (unsigned)r->sim_port__DOT__u_core__DOT__target_wd_count, (unsigned)r->sim_port__DOT__u_core__DOT__game_id);
     fflush(stdout);
 }
 #endif
@@ -956,6 +958,29 @@ startup:
                 if (id != 1) { sector_time_sum += d; if (d > sector_time_max) sector_time_max = d; }
                 BR_WR(0xF8001000, 0x6F6B0000u | err);    // 'ok'
                 if (apf_log_f) { fprintf(apf_log_f, "%.1f %04x id %u off %u len %u err %d frame %d\n", sim_us(), cmd, id, off, len, err, frame_no); fflush(apf_log_f); }
+            } else if (cmd == 0x0190) {
+                // Get filename of a data slot: its whole path, ended by a zero, in 256 bytes at the address given
+                uint32_t id, addr;
+                BR_REG(0xF8001020, id); BR_REG(0xF8001024, addr);
+                if (opt.game_path == "none") {
+                    dropped = st;
+                    printf("APF: 0x0190 left in the mailbox at %.1f us\n", sim_us());
+                } else {
+                    BR_WR(0xF8001000, 0x62750000u | cmd);
+                    std::string path = opt.game_path;
+                    if (path.empty() && id >= 10 && id < 17) {
+                        const std::string &d = opt.disk[id - 10];
+                        size_t s1 = d.rfind('/'), s0 = (s1 == std::string::npos || s1 == 0) ? std::string::npos : d.rfind('/', s1 - 1);
+                        path = "/Assets/x68000/common/" + (s0 == std::string::npos ? d : d.substr(s0 + 1));
+                    }
+                    bool no = opt.game_path == "err" || id < 10 || id > 16 || disks[id - 10].empty();
+                    co_await us(opt.seek_us);
+                    path.resize(256, '\0'); path[255] = 0;
+                    if (!no) for (uint32_t i = 0; i < 256; i += 4)
+                        BR_WR(addr + i, ((uint8_t)path[i] << 24) | ((uint8_t)path[i + 1] << 16) | ((uint8_t)path[i + 2] << 8) | (uint8_t)path[i + 3]);
+                    BR_WR(0xF8001000, 0x6F6B0000u | (no ? 1 : 0));
+                    printf("APF: slot %u's name at %.1f us: %s\n", id, sim_us(), no ? "none" : path.c_str());
+                }
             } else {
                 printf("APF: command %04x not handled\n", cmd);
                 BR_WR(0xF8001000, 0x6F6BFFFFu);
@@ -1172,7 +1197,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --state-trials FROM:N[:JOBS] (us: at N vertical blanks from FROM a copy of the run saves and lets go)  --state-probe FROM:STEP:TO (us: a Savestate Start at each, answered, the last word read, let go)  --dac15 F:0|1 (15 kHz (Docked))  --ctype N (player 1's controller type)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --game-path P|err|none (File 1's name as the Pocket gives it)  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --state-trials FROM:N[:JOBS] (us: at N vertical blanks from FROM a copy of the run saves and lets go)  --state-probe FROM:STEP:TO (us: a Savestate Start at each, answered, the last word read, let go)  --dac15 F:0|1 (15 kHz (Docked))  --ctype N (player 1's controller type)");
     exit(2);
 }
 
@@ -1443,6 +1468,7 @@ int main(int argc, char **argv) {
         else if (a == "--apf-ignore") opt.apf_ignore = atoi(next());
         else if (a == "--apf-hang") opt.apf_hang = atoi(next());
         else if (a == "--apf-no-rtr") opt.apf_no_rtr = true;
+        else if (a == "--game-path") opt.game_path = next();
         else if (a == "--ghost") { int n = 0; unsigned b = 0; sscanf(next(), "%d:%u", &n, &b); if (n < 1 || n > 7) usage(); opt.ghost[n - 1] = b; }
         else if (a == "--sav-in") opt.sav_in = next();
         else if (a == "--sav-out") opt.sav_out = next();

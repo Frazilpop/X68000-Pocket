@@ -431,12 +431,13 @@ wire            savestate_load_busy;
 wire            savestate_load_ok;
 wire            savestate_load_err;
 
-wire            t_read, t_write;            //   clk40, held; pocket_disk
+wire            t_read, t_write, t_getfile; //   clk40, held; pocket_disk
 wire    [15:0]  t_id;
 wire    [31:0]  t_offset, t_length;
-wire            target_dataslot_read, target_dataslot_write;
+wire            target_dataslot_read, target_dataslot_write, target_dataslot_getfile;
 synch_3 s_tread  (.i(t_read),  .o(target_dataslot_read),  .clk(clk_74a), .rise(), .fall());
 synch_3 s_twrite (.i(t_write), .o(target_dataslot_write), .clk(clk_74a), .rise(), .fall());
+synch_3 s_tname  (.i(t_getfile), .o(target_dataslot_getfile), .clk(clk_74a), .rise(), .fall());
 
 wire            target_dataslot_ack;
 wire            target_dataslot_done;
@@ -530,7 +531,7 @@ core_bridge_cmd icb (
 
     .target_dataslot_read       ( target_dataslot_read ),
     .target_dataslot_write      ( target_dataslot_write ),
-    .target_dataslot_getfile    ( 1'b0 ),
+    .target_dataslot_getfile    ( target_dataslot_getfile ),
     .target_dataslot_openfile   ( 1'b0 ),
 
     .target_dataslot_ack        ( target_dataslot_ack ),
@@ -543,7 +544,7 @@ core_bridge_cmd icb (
     .target_dataslot_length     ( t_length ),
 
     .target_buffer_param_struct ( 32'd0 ),
-    .target_buffer_resp_struct  ( 32'd0 ),
+    .target_buffer_resp_struct  ( 32'h40000000 ),
 
     .datatable_addr         ( datatable_addr ),
     .datatable_wren         ( datatable_wren ),
@@ -1032,6 +1033,7 @@ wire        ps_late, disk_err;
 wire [7:0]  ps_cpu_wait;
 wire [15:0] sector_peak;
 wire [4:0]  disk_st;
+wire [15:0] game_id;                         // the game's identity, for its save states
 
 pocket_disk u_disk (
     .clk_74a        (clk_74a),
@@ -1045,6 +1047,7 @@ pocket_disk u_disk (
     .go             (allcomplete_40 & reset_n_40 & (&ps_ready)),
     .t_read         (t_read),
     .t_write        (t_write),
+    .t_getfile      (t_getfile),
     .t_id           (t_id),
     .t_offset       (t_offset),
     .t_length       (t_length),
@@ -1064,6 +1067,7 @@ pocket_disk u_disk (
     .no_disk        (no_disk),
     .scan_idx       (scan_idx),
     .scan_size      ((scan_idx == 3'd7) ? 21'd0 : dsize_74[scan_idx]),
+    .gid            (game_id),
     .human          (human),
     .mist_lba       (mist_lba),
     .mist_rd        (mist_rd[1:0]),
@@ -1248,6 +1252,7 @@ x68k_file u_file (
     .f_match    (f_match),     .f_refused(),           .f_load   (f_load),     .f_lok    (f_lok),
     .f_lerr     (f_lerr),      .f_abort  (f_abort),    .f_busy   (ss_busy),    .f_idle   (f_idle),
     .dsize      ({dsize_74[6], dsize_74[5], dsize_74[4], dsize_74[3], dsize_74[2], dsize_74[1], dsize_74[0]}),
+    .gid        (game_id),     .gid_ok   (ldr_done),
     .e_save     (e_save),      .e_load   (e_load),     .e_go     (e_go),       .e_status (ss_status),
     .e_addr     (e_addr),      .e_rd     (e_rd),       .e_wr     (e_wr),       .e_di     (e_di),
     .e_do       (ss_w_do),
@@ -1478,8 +1483,8 @@ X68K_top u_x68k (
 //     none yet); how the last save state ended (rtl/state/x68k_file.sv, dbg_end: 1 loaded, 2 refused,
 //     3-5 the machine started again, 6-7 an FM wait given up, 8 saved, 9 no clean point), the file's
 //     state now (1 idle, 9 a load's data); the CPU's longest wait for graphics VRAM, clocks of 40 MHz
-//   2 the same between two of a load's writes; the load's FIFO at its fullest, pairs of 511 (three
-//     digits, from launch); 1 if the last save found the CPU stopped
+//   2 the same between two of a load's writes; the game's identity (pocket_disk's gid, 0 if the Pocket
+//     gave no name)
 //   3 the boot disk (0-6 File 1-7: the file the set's order starts with), the files with HUMAN.SYS
 //     (two digits, File 1 the lowest bit), the pad kind (0 two-button, 1 Mega Drive 3, 2 Capcom 6,
 //     3 Magical 6: Auto shows 0 or 1), then the frame count, low 16 bits
@@ -1519,7 +1524,7 @@ wire [255:0] diag_cnt = {wd_digit, c1_type, 3'd0, size1,
                          fd_dirty, disk_busy, |mist_rd[1:0], |mist_ack, fd_swap_ok, fd_has_next, fd_ejected,
                          3'd0, disk_st,
                          pre_off, boot_b, 1'b0, human, touch1, touch0, pad_kind, frames,
-                         st_wr_gap, 2'd0, st_dbg_fmax, 3'd0, ss_dbg_stop,
+                         st_wr_gap, game_id,
                          st_rd_gap, st_dbg_end, st_dbg_state[3:0], ps_cpu_wait,
                          st_dbg_pass, ss_dbg_wait};
 

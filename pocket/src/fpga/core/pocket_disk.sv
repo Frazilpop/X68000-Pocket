@@ -17,8 +17,12 @@
 // The updaters give a game's disks in the order of their names, and a few sets' names put the boot
 // disk later ("[System]", "(Program Disk)"): `human` says which have it and core_top puts that one
 // first. With no disk at all the machine isn't let go either, and `no_disk` says so on the screen:
-// the X68000's own picture would only ask for a disk the folder doesn't have. ldr_done lets the
-// machine go.
+// the X68000's own picture would only ask for a disk the folder doesn't have.
+//
+// WHOSE GAME IT IS. Last, the Pocket is asked File 1's name (0x0190, which writes its whole path, ended by a
+// zero, into the window) and `gid` is a sum of the last two parts of it, the game's folder and the file:
+// a save state carries it, so another game's isn't taken. Not of the disk itself, which a game may write
+// to. 0 is kept for a Pocket that gives no name. ldr_done then lets the machine go.
 //
 // A SECTOR. The FDC asks with mist_rd or mist_wr for its drive and upstream's handshake: rd falls on
 // ack, its data goes over while ack is high, ack falling ends it. A read pulls 512 bytes into the
@@ -60,6 +64,7 @@ module pocket_disk (
     // the command to APF: held, and read by its bridge on the rising edge of read or write
     output reg         t_read,
     output reg         t_write,
+    output reg         t_getfile,
     output reg  [15:0] t_id,
     output reg  [31:0] t_offset,
     output reg  [31:0] t_length,
@@ -83,6 +88,7 @@ module pocket_disk (
     output reg         no_disk,         // no disk in the set: the load has stopped
     output reg  [2:0]  scan_idx,        // the file being looked at for HUMAN.SYS ...
     input  wire [20:0] scan_size,       // ... and its size, 0 for none
+    output reg  [15:0] gid,             // the game's identity, once ldr_done
     output reg  [6:0]  human,           // the files whose root directory's first sector has HUMAN.SYS
 
     // the FDC
@@ -141,7 +147,8 @@ module pocket_disk (
                      S_IDLE = 5'd8, S_RD_LOW = 5'd9, S_RD_HIGH = 5'd10, S_RD_COPY = 5'd11,
                      S_RD_END = 5'd12, S_WR_COPY = 5'd13, S_WR_LOW = 5'd14, S_WR_HIGH = 5'd15,
                      S_ROM_FAIL = 5'd16, S_SC_CMD = 5'd17, S_SC_LOW = 5'd18, S_SC_HIGH = 5'd19,
-                     S_SC_CMP = 5'd20, S_NO_DISK = 5'd21;
+                     S_SC_CMP = 5'd20, S_NO_DISK = 5'd21, S_ID_LOW = 5'd22, S_ID_HIGH = 5'd23,
+                     S_ID_ADDR = 5'd24, S_ID_BYTE = 5'd25, S_ID_SUM = 5'd26;
     reg [4:0]  st;
     reg        unit, wr_none;
     reg [8:0]  chunk;
@@ -152,6 +159,13 @@ module pocket_disk (
     reg [3:0]  sc_e, sc_k;              // the directory entry, the character of its name
     reg [1:0]  sc_ph;
     reg        dropping = 1'b0;
+    // the path's two sums, CRC-16s a bit at a time: this part's, and the last part's going on through this one
+    reg [15:0] id_a, id_b;
+    reg [7:0]  id_c;
+    function automatic [15:0] crc_bit(input [15:0] c, input d);
+        crc_bit = {c[14:0], 1'b0} ^ ((c[15] ^ d) ? 16'h1021 : 16'h0000);
+    endfunction
+    initial gid = 16'd0;
 
     // the name as a directory entry has it: eight characters, space-padded, and the extension
     function automatic [7:0] human_ch(input [3:0] k);
@@ -202,6 +216,8 @@ module pocket_disk (
             st       <= S_WAIT;
             t_read   <= 1'b0;
             t_write  <= 1'b0;
+            t_getfile <= 1'b0;
+            gid      <= 16'd0;
             ldr_aen  <= 1'b0;
             ldr_wr   <= 1'b0;
             ldr_done <= 1'b0;
@@ -276,8 +292,9 @@ module pocket_disk (
             S_SC_CMD: begin
                 if (scan_idx == 3'd7) begin
                     if (any_disk) begin
-                        ldr_done <= 1'b1;
-                        st       <= S_IDLE;
+                        t_id      <= 16'd10;
+                        t_getfile <= 1'b1;
+                        st        <= S_ID_LOW;
                     end else begin
                         no_disk  <= 1'b1;
                         st       <= S_NO_DISK;
@@ -332,6 +349,53 @@ module pocket_disk (
                 end
             end
             S_NO_DISK: ;                        // until the core is loaded again
+
+            // ------------------------------------------------------- the game
+            S_ID_LOW: if (!t_done) st <= S_ID_HIGH;
+            S_ID_HIGH: if (t_done) begin
+                t_getfile <= 1'b0;
+                n         <= 13'd0;
+                id_a      <= 16'hFFFF;
+                id_b      <= 16'hFFFF;
+                if (t_err != 3'd0) begin
+                    ldr_done <= 1'b1;
+                    st       <= S_IDLE;
+                end else
+                    st <= S_ID_ADDR;
+            end
+            S_ID_ADDR: begin
+                b_addr <= n[11:0];
+                sc_ph  <= 2'd0;
+                sc_k   <= 4'd0;
+                st     <= S_ID_BYTE;
+            end
+            S_ID_BYTE: begin                    // the RAM's clock, then its byte
+                sc_ph <= 2'd1;
+                id_c  <= b_byte;
+                if (sc_ph != 2'd0) begin
+                    if (b_byte == 8'd0 || n[8]) begin
+                        gid      <= (id_b == 16'd0) ? 16'd1 : id_b;
+                        ldr_done <= 1'b1;
+                        st       <= S_IDLE;
+                    end else if (b_byte == "/") begin
+                        id_b <= id_a;
+                        id_a <= 16'hFFFF;
+                        n    <= n + 13'd1;
+                        st   <= S_ID_ADDR;
+                    end else
+                        st <= S_ID_SUM;
+                end
+            end
+            S_ID_SUM: begin
+                id_a <= crc_bit(id_a, id_c[7]);
+                id_b <= crc_bit(id_b, id_c[7]);
+                id_c <= {id_c[6:0], 1'b0};
+                sc_k <= sc_k + 4'd1;
+                if (sc_k == 4'd7) begin
+                    n  <= n + 13'd1;
+                    st <= S_ID_ADDR;
+                end
+            end
 
             // -------------------------------------------------------- sectors
             S_IDLE: if (!hold) begin
