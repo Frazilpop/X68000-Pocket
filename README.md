@@ -87,7 +87,7 @@ exact moment.
 If a game asks for a number or a yes/no answer, set **Keys on X, Y** to 1, 2
 or Y, N.
 
-Other games require a mouse and this is not currently supported.
+Some games require a mouse and this is not currently supported.
 
 The Pocket's own menu has the usual **Display Mode** and **Controls** entries.
 Under **Core Settings** there are seven options:
@@ -116,7 +116,7 @@ up to 768×512.
 Most X68000 games run at 31 kHz, which Analogue's DAC can't show: it puts "Can't be
 displayed on DAC" over the picture. With **15 kHz (Docked)** turned on, these games are
 sent at 15 kHz instead, and will display correctly on a CRT. This setting only applies
-when the Pocket is in the Dock, meaning handheld continues to run at 31 kHZ. If you are
+when the Pocket is in the Dock, meaning handheld continues to run at 31 kHz. If you are
 using the dock with HDMI, leave this setting off.
 
 ## Technical details
