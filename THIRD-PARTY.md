@@ -33,7 +33,7 @@ anything from it.
 ## In the tree
 
 ### Puu-san's X68000 core – GPL-3.0
-Everything in `rtl/` but `rtl/pocket_mem/`, `rtl/FX68K/` and
+Everything in `rtl/` but `rtl/pocket_mem/`, `rtl/state/`, `rtl/FX68K/` and
 `rtl/sound/IKAOPM/` is Puu-san's X68000 core as MiSTer-devel/X68000_MiSTer
 has it, imported at `4ed1454` (2 Nov 2026), with the fixes MiSTer's
 contributors made to it over the years. **Its VHDL files carry no headers.**
@@ -43,7 +43,10 @@ Puu-san's agreement (MiSTer-devel/X68000_MiSTer#74), copied here as
 
 The parts this port doesn't use stayed upstream (MiSTer's framework, the D88
 disk path, SASI, SxSI, MIDI). What it cuts is done by generics on
-`X68K_top`, and the changes made here are in this repo's history.
+`X68K_top`, and the changes made here are in this repo's history. The largest
+are the DMA controller, rewritten to the same behaviour with one datapath for
+its four channels (`rtl/DMAC/`), and the way in and out that save states need
+through nearly every chip.
 `rtl/xe1ap.v` (© 2022, 2025 David Shadoff, the XE-1AP and CyberStick
 module) came with the import under the same licence; it is in the file list,
 but nothing in this core uses it. The files that begin "megafunction wizard"
@@ -51,7 +54,7 @@ are Quartus's generated RAM and ROM wrappers, with Intel's (Altera's) notice
 in them.
 
 ### fx68k – GPL-3.0-or-later
-`rtl/FX68K/` is upstream's copy of Jorge Cwik's fx68k, the 68000. Its source
+`rtl/FX68K/` is upstream's copy of Jorge Cwik's fx68k, the 68000, unchanged. Its source
 files carry only his copyright line; the licence, GPL version 3 or (at your
 option) any later version, is in `fx68k.txt`, with `LICENSE` beside it.
 Keep both with the files. The bootstrap links `microrom.mem` and
@@ -60,7 +63,8 @@ Keep both with the files. The bootstrap links `microrom.mem` and
 ### IKAOPM – BSD-2-Clause
 `rtl/sound/IKAOPM/` is Raki's (ika-musume) YM2151, © 2022 Raki, from
 [ika-musume/IKAOPM](https://github.com/ika-musume/IKAOPM), as upstream's
-tree has it. Upstream carries no notice for it, so its `LICENSE` is kept
+tree has it, changed here so that a save state can stop and restore its
+timers and timing generator. Upstream carries no notice for it, so its `LICENSE` is kept
 beside the files: the copyright notice, the conditions and the disclaimer
 go with any copy, source or binary.
 
@@ -75,9 +79,9 @@ License), trimmed by Analogue.
 
 ## Written for this core
 
-Everything else under `rtl/pocket_mem/`, `pocket/`, `sim/` and `tools/` –
-the Pocket shell (`core_top.v` and the `pocket_*` modules), the video RAMs
-on PSRAM, the 48 kHz resampler and its filter taps
+Everything else under `rtl/pocket_mem/`, `rtl/state/`, `pocket/`, `sim/` and
+`tools/` – the Pocket shell (`core_top.v` and the `pocket_*` modules), the
+video RAMs on PSRAM, the save states, the 48 kHz resampler and its filter taps
 (`pocket_audio_poly.hex`, made by `tools/pocket/audio_poly.py`), the
 simulation harness and the scripts – is GPL-3.0-or-later, as each file's
 header says.

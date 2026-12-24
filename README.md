@@ -7,6 +7,8 @@ An iconic Japanese computer, now on the Analogue Pocket. Here's what you can exp
 - High compatibility with the computer's extensive library of floppy disk games
 - The core will auto change disks for you!
 - Multiple input and controller options
+- Memories (save states) and Sleep
+- 15 kHz output for CRT using Dock and DAC
 
 There's a lot of cool things this core can do, but there are some complexities
 that mostly result from the original device being a fully fledged PC. This
@@ -58,6 +60,17 @@ The X68000's settings memory (SRAM) is saved for each game in
 `Saves/x68000/frazilpop.X68000/`. A game that saves to its own disk, such as Cho Ren Sha 68k's
 high scores, writes to the disk image on the card.
 
+## Memories and Sleep
+
+The core supports **Memories** (save states) and **Sleep**. Save a Memory from
+the Pocket's menu or with a quick save, and load it to carry on from that
+exact moment.
+
+- The X68000 has a lot of memory to save, so it takes a while and the screen is black until it's done. Most games take about 8 to 18 seconds to save and 2 to 4 to load. Some games have more data to save / load and will take longer
+- Sleep saves the same way, so it takes just as long.
+- A Memory includes the settings memory (SRAM), which goes back to how it was when the Memory was made.
+- A Memory belongs to the game it was saved in, and loading another game's is refused. The core knows a game by its folder and the name of its first disk, so if you rename either, its Memories won't load.
+
 ## Controls
 
 | Input | Action |
@@ -74,14 +87,15 @@ high scores, writes to the disk image on the card.
 If a game asks for a number or a yes/no answer, set **Keys on X, Y** to 1, 2
 or Y, N.
 
-Some games require a mouse and this is not currently supported.
+Other games require a mouse and this is not currently supported.
 
 The Pocket's own menu has the usual **Display Mode** and **Controls** entries.
-Under **Core Settings** there are six options:
+Under **Core Settings** there are seven options:
 
 - **Drive 0**, **Drive 1** – insert a disk by hand, File 1–7 (see Disks)
 - **Pad type** – Auto, 2 buttons, Mega Drive 3, Capcom 6 or Magical 6. Auto will apply the two-button pad, or the Mega Drive pad automatically. However this value needs to be manually changed for a six-button option. This then has to be chosen in the game's configuration menu as well. With the two-button pad, R is rapid shot and L, X and Y are keys. With Mega Drive 3, R is rapid shot, Y is button C and only X and L are keys; the six-button pads use every button themselves
 - **Keys on X, Y** – SPACE, RETURN (the default); 1, 2; or Y, N
+- **15 kHz (Docked)** – for a CRT through Analogue's DAC (see Screen modes). Off by default.
 - **Reset Game**
 - **Diagnostic overlay** – probably best to ignore this
 
@@ -94,10 +108,16 @@ Games run at the machine's own refresh rate, which is 55.46 Hz for most games,
 54.67 Hz for high-resolution games such as Cho Ren Sha 68k, and 61.46 Hz for
 the 15 kHz arcade mode used by Final Fight and Street Fighter II. A couple of
 games (Chase H.Q. and Heavy Nova) use a faster rate than the Pocket's screen
-can show (62 and 65 Hz), these run at it's max speed which is 61.46 Hz. Arcade
+can show (62 and 65 Hz), these run at its max speed which is 61.46 Hz. Arcade
 games that run at a resolution of 384×224 are cropped to their own picture and
 shown at 4:3 to the screen. Other display modes are shown in full resolution
 up to 768×512.
+
+Most X68000 games run at 31 kHz, which Analogue's DAC can't show: it puts "Can't be
+displayed on DAC" over the picture. With **15 kHz (Docked)** turned on, these games are
+sent at 15 kHz instead, and will display correctly on a CRT. This setting only applies
+when the Pocket is in the Dock, meaning handheld continues to run at 31 kHZ. If you are
+using the dock with HDMI, leave this setting off.
 
 ## Technical details
 

@@ -92,6 +92,7 @@ tools/pocket/mame_oracle.sh tools/mame_x68k_sound.lua bublbobl SOUND_DIR=build/m
 - `match_frames.py` – pairs a simulation's frames with MAME's (or another run's) by what they show, not by number, with a count of the dots that differ.
 - `compare_frames.py` – two simulations' runs by each frame's checksum.
 - `compare_sound.py` – the simulation's sound against MAME's: the FM register writes in order, the ADPCM bytes, the level. `compare_fm.py` sets the FM chip against MAME's YM2151 sample for sample, from the bench in `sim/sound/`.
+- `state_compare.py` – the save states: the simulation's run that saved a Memory (`--state-save`) against one that loaded it (`--state-load`), from the moment each goes on: the bus, the frames, the sound. `fork_compare.py` does the same for one run split in two at the save (`--state-fork`).
 - `audio_poly.py` – the 48 kHz resampler's filter taps, `pocket/src/fpga/core/pocket_audio_poly.hex`; `audio_alias.py` measures what resampling does to the FM chip's 62.5 kHz.
 
 ### The census
@@ -108,3 +109,5 @@ With `DUMP_AT=every:1000` it also counts, every thousand frames, which 1 KB
 blocks of main RAM and video RAM hold anything; `state_blocks.py` turns those
 counts into the size of a save state and how long the Pocket takes to save
 and load it, whole or with the zero blocks left out.
+With `DMAC_LOG=1` it logs what a program writes to the DMA controller: every
+write to channels 1 and 2, and each new mode the other two are given.
