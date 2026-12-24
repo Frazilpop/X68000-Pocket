@@ -111,6 +111,8 @@ static struct {
     double probe_from = -1, probe_step = 0, probe_to = 0;   // --state-probe FROM:STEP:TO (us): Savestate Start at each moment,
                                    //   its answer and the clean point's wait printed, then only the file's last word read
                                    //   so the machine lets go at once; the run goes on to the next
+    double trials_from = -1; int trials = 0, trials_jobs = 3;   // --state-trials FROM:N[:JOBS] (us): from FROM on, at each of N vertical blanks a
+                                   //   copy of the run (fork) saves and lets go; one that never does is printed. The run itself never saves
     int state_frc = 0;             // --state-force-wait MASK: a load's replay made to wait: 1 the FM chip's busy held, 2 its phase
 } opt;
 
@@ -518,6 +520,93 @@ static void mon_tick() {
     if (now >= next_sum) {
         printf("MON at %.0f s, frame %d: %ld blanks, %ld without a clean point, the longest stretch %.1f ms\n", now / 1e6, frame_no, mon_windows, mon_fails, mon_max_gap / 1000);
         fflush(stdout); next_sum += 10e6;
+    }
+}
+// --state-trials: a copy of the run asks x68k_state for a save just before each vertical blank and watches it: frozen, the CPU's
+// registers handed over (status 2), let go, running again. What it saw goes to the parent as a line; the parent runs on untouched
+static bool tr_child;
+static uint64_t tr_c0, tr_frz, tr_got, tr_go;
+static int tr_phase, tr_n, tr_live;
+static double tr_vbl_rise = -1, tr_vbl_per = 0;
+static bool tr_vbl_q, tr_due;
+static long tr_bad;
+static std::string tr_log;
+static int tr_e = -1, tr_e_shown;   // the CPU's cycles are printed for the first that sticks
+static void trials_reap(bool all) {
+    int ws;
+    while (tr_live > 0) {
+        pid_t p = waitpid(-1, &ws, (all || tr_live >= opt.trials_jobs) ? 0 : WNOHANG);
+        if (p <= 0) break;
+        tr_live--;
+        if (!WIFEXITED(ws) || WEXITSTATUS(ws) != 0) { tr_bad++; tr_e_shown = 1; }
+    }
+}
+static void trials_tick() {
+    auto *r = t->rootp;
+    bool vbl = t->t_ss_mon >> 6 & 1, dma = t->t_ss_mon >> 5 & 1, frz = r->sim_port__DOT__u_core__DOT__ss_frz_eng;
+    if (tr_child) {
+        t->t_ss_save = 0; t->t_ss_go = 0;
+        int st = t->t_ss_status;
+        uint64_t n = c40 - tr_c0;
+        auto end = [&](const char *what, int code) {
+            char b[256]; int k = snprintf(b, sizeof b, "TRIAL %d at %.1f us: E %d at the acknowledge, %s; asked, frozen +%lld, handed over +%lld, the engine %d, DMA on the bus %d\n", tr_n, sim_us(), tr_e, what,
+                                          tr_frz ? (long long)(tr_frz - tr_c0) : -1LL, tr_got ? (long long)(tr_got - tr_c0) : -1LL,
+                                          (int)r->sim_port__DOT__u_core__DOT__u_state__DOT__st, (int)dma);
+            (void)!write(1, b, k);
+            if (code && tr_e_shown < 1) (void)!write(1, tr_log.data(), tr_log.size());
+            _exit(code);
+        };
+        if (frz && !tr_frz) tr_frz = c40;
+        {   // the CPU's cycles on the engine's bus, the first 120 kept for a trial that sticks
+            static bool done_q; static int nl;
+            {   // every change of the CPU's strobe and the engine's answer from the ask to the first forty after the acknowledge
+                static uint32_t q = ~0u; static int nc;
+                auto *u = r;
+                uint32_t k = (uint32_t)(u->sim_port__DOT__u_core__DOT__u_state__DOT__as_q | u->sim_port__DOT__u_core__DOT__u_state__DOT__iack7 << 1 | u->sim_port__DOT__u_core__DOT__ss_own << 2 |
+                             u->sim_port__DOT__u_core__DOT__ss_vpa_n << 3 | u->sim_port__DOT__u_core__DOT__u_state__DOT__st << 4 | u->sim_port__DOT__u_core__DOT__ss_ipl7 << 7 |
+                             u->sim_port__DOT__u_core__DOT__u_state__DOT__cyc << 8 | u->sim_port__DOT__u_core__DOT__u_state__DOT__cyc_ds << 9 |
+                             (uint32_t)u->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__mpu__DOT__rFC << 10 | (uint32_t)u->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__mpu__DOT__Vpai << 13 | (uint32_t)u->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__mpu__DOT__rVma << 14);
+                // the E clock's count as the save's own acknowledge begins
+                if (tr_e < 0 && u->sim_port__DOT__u_core__DOT__u_state__DOT__st == 1 && u->sim_port__DOT__u_core__DOT__u_state__DOT__iack7 && u->sim_port__DOT__u_core__DOT__ss_own)
+                    tr_e = u->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__mpu__DOT__eCntr;
+                if (k != q && n > 380 && nc < 60) {
+                    char b[220]; snprintf(b, sizeof b, " *+%llu as %d iack7 %d own %d vpa_n %d st %d ipl7 %d cyc %d ds %d done %d abus %06x fc %d Vpai %d rVma %d E %d\n", (unsigned long long)n, k & 1, k >> 1 & 1, k >> 2 & 1, k >> 3 & 1, k >> 4 & 7, k >> 7 & 1, k >> 8 & 1, k >> 9 & 1,
+                                          (int)u->sim_port__DOT__u_core__DOT__u_state__DOT__cyc_done, t->t_abus, k >> 10 & 7, k >> 13 & 1, k >> 14 & 1, (int)u->sim_port__DOT__u_core__DOT__u_x68k__DOT__chip__DOT__mpu__DOT__eCntr);
+                    tr_log += b; nc++;
+                }
+                q = k;
+            }
+            bool done = r->sim_port__DOT__u_core__DOT__u_state__DOT__cyc_done;
+            if (done && !done_q && nl < 120)
+                tr_log += "  +" + std::to_string(c40 - tr_c0) + " st " + std::to_string((int)r->sim_port__DOT__u_core__DOT__u_state__DOT__st) + " kind " + std::to_string((int)r->sim_port__DOT__u_core__DOT__u_state__DOT__kind) +
+                          [&] { char b[96]; snprintf(b, sizeof b, " abus %06x din %04x wa %d wd %04x stop %d\n", t->t_abus, r->sim_port__DOT__u_core__DOT__ss_din, r->sim_port__DOT__u_core__DOT__u_state__DOT__wa, r->sim_port__DOT__u_core__DOT__u_state__DOT__wd, r->sim_port__DOT__u_core__DOT__u_state__DOT__was_stop); return std::string(b); }(), nl++;
+            done_q = done;
+        }
+        if (tr_phase == 0) { if (n >= 2) { t->t_ss_save = 1; tr_phase = 1; } }
+        else if (tr_phase == 1) {
+            if (n > 8 && st == 3) end("refused", 1);
+            if (n > 8 && st == 2) { tr_got = c40; t->t_ss_go = 1; tr_phase = 2; }
+            else if (tr_frz && c40 - tr_frz > 40000) end("FROZEN FOR GOOD: the CPU never handed over", 2);
+            else if (n > 4000000) end("no clean point in 100 ms", 3);
+        }
+        else { if (c40 - tr_got > 8 && st == 0) end("whole", 0); if (c40 - tr_got > 80000) end("FROZEN FOR GOOD: never let go", 4); }
+        return;
+    }
+    double now = sim_us();
+    if (vbl && !tr_vbl_q) {
+        if (tr_vbl_rise >= 0) tr_vbl_per = now - tr_vbl_rise;
+        tr_vbl_rise = now; tr_due = tr_vbl_per > 0;
+    }
+    tr_vbl_q = vbl;
+    // ten microseconds before the next blank, by the last frame's length
+    if (tr_due && now >= opt.trials_from && tr_n < opt.trials && now >= tr_vbl_rise + tr_vbl_per - 10) {
+        tr_due = false; tr_n++;
+        fflush(stdout); for (FILE *f : {trace_f, snd_log_f, io_log_f}) if (f) fflush(f);
+        trials_reap(false);
+        pid_t p = fork();
+        if (p == 0) { tr_child = true; tr_c0 = c40; tr_phase = 0; tr_frz = tr_got = 0; return; }
+        if (p > 0) tr_live++;
+        if (tr_n % 50 == 0 || tr_n == opt.trials) { if (tr_n == opt.trials) trials_reap(true); printf("%d of %d save moments, %ld bad, sim %.3f s\n", tr_n, opt.trials, tr_bad, now / 1e6); fflush(stdout); }
     }
 }
 static bool st_save_done, st_save2_done, st_load_done, st_load2_done, st_wake_done;
@@ -1083,7 +1172,7 @@ static Event parse_ev(const char *a) { Event e{}; sscanf(a, "%d:%d", &e.frame, &
 static void usage() {
     puts("--frames N  --every K  --save F[,F...]  --out DIR  --boot FILE|none  --disk N FILE (1-7)  --trace FILE  --trace-max N  --io-log FILE\n"
          "--press F:keys[:N]  --drive0 F:slot  --drive1 F:slot  --menu F:0|1  --reset F  --reload F  --overlay F:0|1  --keyset F:0|1|2\n"
-         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --state-probe FROM:STEP:TO (us: a Savestate Start at each, answered, the last word read, let go)  --dac15 F:0|1 (15 kHz (Docked))  --ctype N (player 1's controller type)");
+         "--reload-disks N  --apf-launch  --apf-ignore N  --apf-hang N  --apf-no-rtr  --pad K  --ghost N:BYTES (the table sizes disk N, which has no file)  --sav-in FILE --sav-out FILE  --seek-us N --kb-us N --rom-us N  --audio  --rtc YYYYMMDD:00HHMMSS (APF's time, BCD)  --sdram-fill HEX (main RAM holds a pattern at the start)  --state-fork F (a save at frame F, then the run forks: out/ the saving run going on, out/fork/ a loaded one, each from the fork)  --fork-hold K (the saving run frozen K x 134,680 clocks longer, every phase kept)  --fork-delay N  --fork-reset MASK (hex: the parts the loaded run resets first; 80 the ports left unloaded, a control)  --fork-also M,M (loaded runs with these masks first, one at a time, into out/fork_MM/)  --state-save F FILE (a Memory at frame F through the bridge, the run going on)  --state-load F FILE (FILE loaded at frame F; with FILE.meta the let-go put in the saving run's phase)  --state-resave F FILE  --state-pace N (clocks of 74.25 MHz a word of the file)  --state-hold P  --hold-read-at-load US (a disk read from the load's frame held across it, answered US us after its ok)  --state-load-cut BYTES  --state-load-noload  --state-load-swap N (the first load's faults)  --state-load2 F FILE (a second load, whole)  --state-load2-us U FILE  --state-wake FILE (written after Reset Exit, then Savestate Load)  --state-force-wait MASK (1 the FM busy held, 2 its phase held, in the replay)  --state-save-us U FILE (a Memory at U us)  --state-trials FROM:N[:JOBS] (us: at N vertical blanks from FROM a copy of the run saves and lets go)  --state-probe FROM:STEP:TO (us: a Savestate Start at each, answered, the last word read, let go)  --dac15 F:0|1 (15 kHz (Docked))  --ctype N (player 1's controller type)");
     exit(2);
 }
 
@@ -1382,6 +1471,7 @@ int main(int argc, char **argv) {
         else if (a == "--state-load2-us") { opt.state_load2_us = atof(next()); opt.state_load2_file = next(); }
         else if (a == "--state-wake") opt.state_wake = next();
         else if (a == "--state-probe") { if (sscanf(next(), "%lf:%lf:%lf", &opt.probe_from, &opt.probe_step, &opt.probe_to) != 3) usage(); probe_next = opt.probe_from; }
+        else if (a == "--state-trials") { if (sscanf(next(), "%lf:%d:%d", &opt.trials_from, &opt.trials, &opt.trials_jobs) < 2) usage(); }
         else if (a == "--state-force-wait") opt.state_frc = atoi(next());
         else if (a == "--state-save-us") { opt.state_save_us = atof(next()); opt.state_save_file = next(); }
         else if (a == "--fork-also") { std::string v = next(); size_t q = 0; while (q < v.size()) { opt.fork_also.push_back(strtol(v.c_str() + q, nullptr, 16)); q = v.find(',', q); if (q == std::string::npos) break; q++; } }
@@ -1513,6 +1603,7 @@ int main(int argc, char **argv) {
                     opt.state_load2 >= 0 || opt.state_load2_us >= 0 || !opt.state_wake.empty()) state_tick();
                 if (io_log_f && t->t_fd != fd_q) { fd_q = t->t_fd; fprintf(io_log_f, "%d fd %03x %.6f\n", frame_no, fd_q, now_fs * 1e-15); }
                 if (opt.probe_step > 0) mon_tick();
+                if (opt.trials > 0 && st_mode == 0) trials_tick();
                 if (gv_clr_pending) { t->t_clr = 0; gv_clr_pending = false; }
                 // the scaler's view (Analogue: Bus Communication, VIDEO): a pixel on each clock with DE
                 // high and SKIP low; the word on the first clock after DE falls, the last such in a line

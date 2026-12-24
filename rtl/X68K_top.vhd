@@ -3075,7 +3075,11 @@ begin
 	
 	-- the engine's: the machine sees none of the CPU's cycles while it owns the bus
 	cpu_dtack_n <= ss_dtack_n when ss_own='1' else mpu_dtack;
-	cpu_vpa_n   <= ss_vpa_n when ss_own='1' else not (mpu_fc(0) and mpu_fc(1) and mpu_fc(2));
+	-- FC reads 111 half a clock or more before AS and the address say whose acknowledge it is, and the
+	-- 68000 looks at VPA there: low with its E clock at 3 and the cycle is over, answered, whatever VPA
+	-- does next. So while the engine asks for its level 7 the machine's own VPA waits for AS, by when
+	-- ss_own is up for the engine's
+	cpu_vpa_n   <= ss_vpa_n when ss_own='1' else not (mpu_fc(0) and mpu_fc(1) and mpu_fc(2)) or (ss_ipl7 and c_ASn);
 	cpu_din     <= ss_din when ss_own='1' else dbus;
 	i_ASn    <= c_ASn or ss_own;
 	mpu_udsn <= c_udsn or ss_own;
